@@ -29,6 +29,8 @@ class PlatformAccount(models.Model):
     is_active = models.BooleanField(default=True)
     password_hash = models.CharField(max_length=255, blank=True)
     password_reset_at = models.DateTimeField(null=True, blank=True)
+    # Set when the administrator issues a password; cleared when the person chooses their own.
+    must_change_password = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

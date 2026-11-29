@@ -1,134 +1,83 @@
-﻿# Cabinet 2.0 — Dental Prescription Management
+# Gestion Labo
 
-Cabinet 2.0 is a prototype web application connecting dental practices, dental laboratories, and couriers. It tracks dental prosthesis orders from prescription through production and delivery. The interface is in French, and prices are expressed in Moroccan dirhams (MAD).
+Plateforme web de gestion pour les laboratoires de prothèse dentaire au Maroc. Elle relie le **dentiste**, le **laboratoire** et le **coursier** dans une seule application, de la prescription jusqu’à la facture, en français et en dirhams (MAD).
 
-> **Current development checkpoint: PostgreSQL / django-tenants / CQRS.**
-> Start with [other-PC setup](OTHER_PC_SETUP.md) and [model handoff](MODEL_HANDOFF.md).
-> Clone branch `feat/labo-config-and-ui` for this checkpoint. Backend/frontend integration remains unfinished.
-> Older prototype documentation below describes SQLite and obsolete workflow/pricing. Use the handoff documents for current setup and business rules.
+> Installation sur un nouveau PC : voir **[INSTALLATION.md](INSTALLATION.md)**.
 
-## Features
+## Les quatre espaces
 
-- **Dentist portal:** create prescriptions with a patient reference, interactive tooth chart, shade guide, and material selection. View a calculated quote and track orders.
-- **Laboratory portal:** manage orders in a Kanban dashboard, accept prescriptions, set delivery dates, and mark work ready for dispatch.
-- **Courier portal:** collect ready orders and update delivery status.
-- **Fast-Track option:** flag priority orders with a 200 MAD surcharge.
-- **Disinfection confirmation:** the form requires confirmation before submission, and the API rejects an explicitly false disinfection value.
-- **Local storage:** prescriptions are persisted in SQLite.
-- **Windows packaging:** includes a Waitress launcher and PyInstaller configuration for a portable application.
+| Espace | Rôle |
+|---|---|
+| Dentiste | Prescrit (schéma FDI, teinte VITA, matériau, fichier STL), suit ses commandes, valide le design et l’essayage |
+| Laboratoire | Fabrique et gère : file de travail par poste, planning, personnel, stocks, facturation, tableau de bord |
+| Coursier | Ramasse et livre, avec étiquette QR signée et code PIN du dentiste |
+| Administration | Crée les laboratoires et les comptes, réinitialise les mots de passe, consulte le journal et l’assistance |
 
-## Order workflow
+## Fonctionnalités principales
 
-| Status | Meaning |
-| --- | --- |
-| `EN_ATTENTE` | Submitted, awaiting laboratory acceptance |
-| `EN_PRODUCTION` | Accepted and being produced |
-| `PRET_EXPEDITION` | Ready for dispatch |
-| `EN_ROUTE` | Being delivered |
-| `LIVRE` | Delivery completed |
+- **Parcours complet d’un cas** : prescription → acceptation et analyse → réception et contrôle → planification → conception CAO et validation par le dentiste → fabrication et finition → contrôle qualité → expédition → livraison → essayage.
+- **Traçabilité** : les contrôles, photos et reprises enregistrés ne peuvent plus être modifiés, même en base de données.
+- **Planning automatique** : répartit les tâches selon les postes (y compris les postes secondaires), les compétences, les horaires, les absences, les machines et les échéances. Propose les remplaçants quand quelqu’un est absent.
+- **Personnel** : contrats, ancienneté, présence du jour, compétences, diplômes et certifications (avertissement avant expiration), charge de la semaine, ajout d’un collaborateur en une étape.
+- **Vue technicien simplifiée** : « À faire », « Mon planning » et « Commandes ».
+- **Stocks et lots** : matériaux, seuils d’alerte, réapprovisionnement, journal des mouvements, lots de production.
+- **Facturation** : relevés mensuels par cabinet, factures, avoirs, paiements (chèque, virement), chèques impayés, retards par ancienneté.
+- **Tableau de bord** interactif : cas par étape, ponctualité, charge de l’équipe, chiffre d’affaires, impayés.
+- **Multi-laboratoires** : chaque laboratoire a ses données séparées (un schéma PostgreSQL par laboratoire).
+- **Comptes** : mot de passe personnel, changement obligatoire après un mot de passe remis par l’administrateur, demande « mot de passe oublié ».
 
-These statuses describe the interface workflow. The API currently allows direct status updates without enforcing a transition sequence.
+## Architecture
 
-## Technology stack
+| Partie | Technologie |
+|---|---|
+| Interface | React 19, Vite, Tailwind CSS, Recharts |
+| API | Django 6, Django REST Framework, django-tenants |
+| Base de données | PostgreSQL 18, installé sur le PC (base `gestion_labo`) |
+| Tâches de fond | Celery (worker et beat) avec Redis |
+| Exécution | Docker Compose : interface, API, Celery et Redis dans des conteneurs |
 
-| Component | Technologies |
-| --- | --- |
-| Frontend | React, Vite, Tailwind CSS, Lucide React |
-| Backend | Python, Django, Django REST Framework, django-cors-headers |
-| Database | SQLite |
-| Local server | Waitress |
-| Windows packaging | PyInstaller |
-
-## Project structure
-
-```text
-Projet IE/
-├── cabinet_frontend/
-│   ├── src/                 # React portals, styles, and image assets
-│   ├── public/              # Public assets
-│   ├── package.json         # Dependencies and frontend commands
-│   └── vite.config.js       # Vite configuration
-├── cabinet_backend/
-│   ├── api/                 # Prescription model, serializers, routes, migrations
-│   ├── cabinet_backend/     # Django settings and URL configuration
-│   ├── frontend_build/      # Compiled frontend served by Django
-│   ├── dist/                # Existing packaged application artifacts
-│   ├── manage.py            # Django command-line entry point
-│   ├── run_server.py        # Local launcher
-│   └── Cabinet2.spec        # PyInstaller configuration
-├── memory.md                # Development notes and progress history
-└── README.md
+```
+Navigateur ──► Interface (nginx, port 28080) ──► API Django (port 28000) ──► PostgreSQL du PC (5432)
+                                                     │
+                                                     └──► Redis ──► Celery (planning, PDF, notifications)
 ```
 
-## Run locally
+## Démarrage rapide
 
-Install Python and a Node.js version compatible with the Vite version in `cabinet_frontend/package.json`. These PowerShell commands start from the `Projet IE` folder.
-
-### Backend
+Une fois l’installation faite ([INSTALLATION.md](INSTALLATION.md)) :
 
 ```powershell
-cd cabinet_backend
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install django djangorestframework django-cors-headers waitress
-.\.venv\Scripts\python.exe manage.py migrate
-.\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
+docker compose up -d --build   # démarrer
+docker compose stop            # arrêter
 ```
 
-The API runs at `http://127.0.0.1:8000/api/prescriptions/`. Migrations create `cabinet_backend/db.sqlite3`. Backend dependencies are not currently pinned in a requirements file.
+Puis ouvrir http://localhost:28080.
 
-### Frontend
+Au premier démarrage, l’application crée trois laboratoires de présentation (**Labo Oasis**, **Labo Ain Sebaa**, **Labo Anoual**) avec leur équipe, leurs dentistes et un administrateur. Toutes ces données sont **fictives** et les adresses e-mail se terminent par `.example`. Aucune n’envoie de message.
 
-Open a second terminal in `Projet IE`:
+## Tests
 
 ```powershell
+# Backend (dans le conteneur)
+docker compose exec backend python manage.py test api customers
+
+# Interface
 cd cabinet_frontend
 npm ci
-npm run dev
+npm test               # tests unitaires
+npm run lint
+npx playwright test    # tests navigateur (API simulée)
 ```
 
-Open the local URL printed by Vite, including `/static/` if needed. Enter a name and select a role to access a portal. This login screen is a demonstration role selector.
+## Structure
 
-The API address is defined in `cabinet_frontend/src/App.jsx` and currently points to `http://127.0.0.1:8000/api/prescriptions/`.
-
-## Build the combined application
-
-From `Projet IE`:
-
-```powershell
-cd cabinet_frontend
-npm run build
-Copy-Item -Path .\dist\* -Destination ..\cabinet_backend\frontend_build -Recurse -Force
-cd ..\cabinet_backend
-.\.venv\Scripts\python.exe run_server.py
+```
+cabinet_backend/    API Django : api/ (laboratoire), customers/ (plateforme, comptes, laboratoires)
+cabinet_frontend/   Interface React
+docker-compose.yml  Services Docker
+requirements.txt    Dépendances Python du backend
 ```
 
-The launcher applies pending migrations, starts Waitress at `http://127.0.0.1:8000`, and opens your browser. Keep the terminal open while using the application; press `Ctrl+C` to stop it. Rebuild and copy the frontend again after changing React code.
+## Données et confidentialité
 
-To generate a Windows package from `cabinet_backend` after updating the frontend build:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install pyinstaller
-.\.venv\Scripts\python.exe -m PyInstaller Cabinet2.spec
-```
-
-The spec produces `dist/Cabinet2/`. Distribute the entire output folder together. In the packaged application, SQLite is stored beside the executable, so that directory must be writable.
-
-## API
-
-| Method | Endpoint | Action |
-| --- | --- | --- |
-| `GET` | `/api/prescriptions/` | List prescriptions, newest first |
-| `POST` | `/api/prescriptions/` | Create a prescription |
-| `GET` | `/api/prescriptions/{id}/` | Retrieve one prescription |
-| `PATCH` / `PUT` | `/api/prescriptions/{id}/` | Update a prescription |
-| `DELETE` | `/api/prescriptions/{id}/` | Delete a prescription |
-
-A prescription stores the patient reference, dentist name, tooth number, shade, material, disinfection confirmation, priority option, quote, order status, delivery date, payment status, delivery PIN field, and timestamps. New prescriptions default to `EN_ATTENTE`; status and delivery date are read-only during creation.
-
-## Prototype limitations
-
-Role selection is held in frontend state, and the API permits unauthenticated access. Current Django settings enable debug mode, allow all CORS origins, and use a development secret key. Real authentication, role permissions, and deployment configuration are needed before using patient data.
-
-Patient references are entered manually; the application does not anonymize them automatically. Quotes are calculated in the frontend and accepted by the API. Delivery PIN and payment fields are prototype features rather than verified delivery or payment controls.
-
-The development history in `memory.md` describes earlier iterations and may differ from the current code.
+Les patients ne sont identifiés que par une référence. Avant d’enregistrer des données réelles, respectez la loi 09-08 et les obligations de la CNDP.
