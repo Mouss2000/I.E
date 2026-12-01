@@ -21,7 +21,7 @@ Lancez Docker Desktop et attendez qu’il indique **Engine running**.
 Dans PowerShell :
 
 ```powershell
-cd $HOME\Desktop
+cd ([Environment]::GetFolderPath('Desktop'))   # Bureau, y compris s'il est synchronise avec OneDrive
 git clone https://github.com/Mouss2000/I.E.git
 cd I.E
 ```
