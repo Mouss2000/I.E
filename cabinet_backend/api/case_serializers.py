@@ -8,6 +8,7 @@ from customers.models import PlatformAccount
 from .models import ClinicalItem, Prescription
 from .permissions import actor_role
 from .pricing import price_items
+from .prescription_rules import RemarkSerializer, validate_guided_items
 from .signals import prescription_audit_context
 from .workflow import LABELS, next_status, workflow_steps
 from .workflow_spec import describe_current_step, describe_rework_options, describe_stages
@@ -38,11 +39,15 @@ class ClinicalItemSerializer(serializers.ModelSerializer):
 class PrescriptionSerializer(serializers.ModelSerializer):
     clinical_items = ClinicalItemSerializer(many=True, required=False)
     action_notes = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=2000)
+    dentist_remarks = RemarkSerializer(many=True, required=False)
     workflow_steps = serializers.SerializerMethodField()
     next_status = serializers.SerializerMethodField()
     status_label = serializers.SerializerMethodField()
     quote_required = serializers.SerializerMethodField()
     current_step = serializers.SerializerMethodField()
+    # Practice phone, used by the lab's ready-written WhatsApp messages (sent by a person, not by the server).
+    clinic_phone = serializers.CharField(source='partner_clinic.contact_phone', default='', read_only=True)
+    viewer_roles = serializers.SerializerMethodField()
     stages = serializers.SerializerMethodField()
     rework_restart_options = serializers.SerializerMethodField()
 
@@ -77,6 +82,18 @@ class PrescriptionSerializer(serializers.ModelSerializer):
 
     def get_quote_required(self, obj):
         return obj.total_price is None
+
+    def get_viewer_roles(self, obj):
+        """Step 8.11: the viewer's posts (main first, then secondary), computed once per request."""
+        request = self.context.get('request')
+        if request is None:
+            return []
+        cached = getattr(request, '_viewer_roles', None)
+        if cached is None:
+            from .permissions import actor_roles
+            cached = list(actor_roles(request))
+            request._viewer_roles = cached
+        return cached
 
     def get_current_step(self, obj):
         return describe_current_step(obj)
@@ -113,6 +130,11 @@ class PrescriptionSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'clinical_items': 'Add at least one tooth with function, form, shade and material.'})
             if len(items) > 32 or len({x['tooth_number'] for x in items}) != len(items):
                 raise serializers.ValidationError({'clinical_items': 'Use distinct teeth; maximum 32 items.'})
+            remarks = attrs.get('dentist_remarks') or []
+            if len(remarks) > 10:
+                raise serializers.ValidationError({'dentist_remarks': 'Use at most 10 remarks.'})
+            attrs['dentist_remarks'] = [dict(remark) for remark in remarks]
+            validate_guided_items(items, attrs['dentist_remarks'])
             service = attrs.get('delivery_service', 'EXPRESS' if attrs.get('is_fast_track') else 'STANDARD')
             attrs['delivery_service'] = service
             attrs['is_fast_track'] = service != 'STANDARD'

@@ -107,6 +107,53 @@ def recalculate_planning_task(tenant_schema_name, prescription_id, outbox_id=Non
 
 
 @shared_task(base=DurableTenantTask, autoretry_for=(DatabaseError,), retry_backoff=True, max_retries=3,
+             acks_late=True, reject_on_worker_lost=True, soft_time_limit=840, time_limit=900)
+def replan_laboratory_task(tenant_schema_name, prescription_id, outbox_id=None):
+    """The manager's "Replanifier": bring every open case's tasks up to date, then plan the lab ONCE.
+
+    Replaces one job per case (each replanning the whole laboratory). Cases are synced in
+    short transactions (source lock, then planning lock) so the lab keeps working meanwhile;
+    the single recalculation runs under the same lock order as source commands.
+    """
+    from django.core.exceptions import ValidationError
+    from .planning import lock_planning, recalculate, replan_progress, sync_order
+    tenant = active_tenant(tenant_schema_name)
+    with tenant_context(tenant):
+        event = TaskOutbox.objects.get(pk=outbox_id)
+        if event.processed_at:
+            return {'status': 'ALREADY_PROCESSED'}
+        actor = event.payload.get('actor', 'system')
+        ids = list(Prescription.objects.filter(accepted=True).exclude(status='CLOTURE').order_by('pk').values_list('pk', flat=True))
+        replan_progress(outbox_id, {'phase': 'SYNC', 'done': 0, 'total': len(ids)})
+        skipped = 0
+        for index, pk in enumerate(ids, start=1):
+            with transaction.atomic():
+                order = Prescription.objects.select_for_update(no_key=True).filter(pk=pk, accepted=True).exclude(status='CLOTURE').first()
+                if order is not None:
+                    lock_planning()
+                    try:
+                        with transaction.atomic():
+                            sync_order(order, actor)
+                    except ValidationError:
+                        skipped += 1  # e.g. equipment awaiting unloading: its tasks stay as they are
+            if index % 50 == 0:
+                replan_progress(outbox_id, {'phase': 'SYNC', 'done': index, 'total': len(ids)})
+        with transaction.atomic():
+            Prescription.objects.select_for_update(no_key=True).get(pk=prescription_id)
+            lock_planning()
+            event = locked_event(outbox_id, prescription_id, 'PLANNING')
+            if event.processed_at:
+                return {'status': 'ALREADY_PROCESSED'}
+            replan_progress(outbox_id, {'phase': 'PLAN', 'done': 0, 'total': None})
+            result = recalculate(actor=actor, progress=lambda done, total: replan_progress(
+                outbox_id, {'phase': 'PLAN', 'done': done, 'total': total}))
+            result['skipped_cases'] = skipped
+            complete_event(event)
+        replan_progress(outbox_id, {'phase': 'DONE', **result})
+        return result
+
+
+@shared_task(base=DurableTenantTask, autoretry_for=(DatabaseError,), retry_backoff=True, max_retries=3,
              acks_late=True, reject_on_worker_lost=True, soft_time_limit=50, time_limit=60)
 def calculate_automatic_calendar_task(tenant_schema_name, prescription_id, outbox_id=None):
     tenant = active_tenant(tenant_schema_name)

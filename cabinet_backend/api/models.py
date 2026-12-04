@@ -31,6 +31,8 @@ class EmployeeProfile(models.Model):
     contract_type = models.CharField(max_length=5, choices=ContractType.choices)
     hire_date = models.DateField()
     is_available = models.BooleanField(default=True)
+    # Extra production posts this person also covers (Step 8.11); the main post stays `role`.
+    secondary_roles = models.JSONField(default=list, blank=True)
 
     class Meta:
         ordering = ['pk']
@@ -111,10 +113,12 @@ class Inventory(models.Model):
 class PartnerClinic(models.Model):
     name = models.CharField(max_length=120)
     pickup_address = models.TextField()
-    contact_phone = models.CharField(max_length=30)
+    # Optional: filled when the practice wants WhatsApp messages, can be cleared at any time.
+    contact_phone = models.CharField(max_length=30, blank=True, default='')
     contact_email = models.EmailField(blank=True)
     platform_dentist = models.ForeignKey('customers.PlatformAccount', null=True, blank=True, on_delete=models.PROTECT, related_name='clinics')
-    payment_terms_days = models.PositiveSmallIntegerField(default=60, validators=[MaxValueValidator(120)])
+    # Default from a practising technician: practices usually pay within 5 days (interview, 2 Dec 2026).
+    payment_terms_days = models.PositiveSmallIntegerField(default=5, validators=[MaxValueValidator(120)])
     linked_dentist = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
         null=True, blank=True, related_name='partner_clinics',
@@ -126,54 +130,6 @@ class PartnerClinic(models.Model):
             models.CheckConstraint(condition=~models.Q(pickup_address=''), name='clinic_required_pickup_address'),
             models.CheckConstraint(condition=models.Q(payment_terms_days__gte=0, payment_terms_days__lte=120), name='clinic_payment_terms_range'),
         ]
-
-
-class StaffMember(models.Model):
-    reference = models.CharField(max_length=50, unique=True)
-    name = models.CharField(max_length=120)
-    role = models.CharField(max_length=80)
-    qualifications = models.TextField(blank=True)
-    contract_end_date = models.DateField(null=True, blank=True)
-    qualification_expiry_date = models.DateField(null=True, blank=True)
-    email = models.EmailField(blank=True)
-    phone = models.CharField(max_length=30, blank=True)
-    account_username = models.CharField(max_length=100, blank=True)
-    account_status = models.CharField(max_length=20, choices=[('A_CREER', 'À créer'), ('ACTIF', 'Actif'), ('SUSPENDU', 'Suspendu')], default='A_CREER')
-    availability = models.CharField(max_length=20, choices=[('DISPONIBLE', 'Disponible'), ('OCCUPE', 'Occupé'), ('ABSENT', 'Absent')], default='DISPONIBLE')
-    schedule = models.CharField(max_length=255, blank=True)
-    available_from = models.DateField(null=True, blank=True)
-
-    class Meta:
-        ordering = ['name']
-
-
-class Equipment(models.Model):
-    reference = models.CharField(max_length=50, unique=True)
-    name = models.CharField(max_length=120)
-    availability = models.CharField(max_length=20, choices=[('DISPONIBLE', 'Disponible'), ('EN_SERVICE', 'En service'), ('MAINTENANCE', 'Maintenance'), ('HORS_SERVICE', 'Hors service')], default='DISPONIBLE')
-    capacity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
-    capacity_unit = models.CharField(max_length=60, default='éléments / cycle')
-    tasks = models.TextField()
-    available_from = models.DateField(null=True, blank=True)
-    maintenance_date = models.DateField(null=True, blank=True)
-
-    class Meta:
-        ordering = ['name']
-
-
-class StockItem(models.Model):
-    reference = models.CharField(max_length=50, unique=True)
-    name = models.CharField(max_length=120)
-    quantity = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal('0'))])
-    unit = models.CharField(max_length=30, default='pièces')
-    minimum_quantity = models.DecimalField(max_digits=12, decimal_places=2, default=0, validators=[MinValueValidator(Decimal('0'))])
-    lot_number = models.CharField(max_length=80, blank=True)
-    received_date = models.DateField()
-    expiry_date = models.DateField(null=True, blank=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        ordering = ['name']
 
 
 class PrescriptionQuerySet(models.QuerySet):
@@ -305,6 +261,8 @@ class Prescription(models.Model):
     production_method = models.CharField(max_length=20, blank=True, choices=[('CFAO', 'CFAO / usinage CNC'), ('IMPRESSION_3D', 'Impression 3D'), ('CONVENTIONNEL', 'Fabrication conventionnelle')])
     thermal_treatment = models.CharField(max_length=20, default='AUCUN', choices=[('AUCUN', 'Aucun'), ('FRITTAGE', 'Frittage'), ('CRISTALLISATION', 'Cristallisation'), ('CUISSON', 'Cuisson')])
     technical_notes = models.TextField(blank=True)
+    # Dentist remarks classified by type at prescription: [{'category': 'OCCLUSION', 'text': '...'}]. Immutable after creation.
+    dentist_remarks = models.JSONField(default=list, blank=True)
     analysis_validated = models.BooleanField(default=False)
     reception_validated = models.BooleanField(default=False)
     quality_validated = models.BooleanField(default=False)

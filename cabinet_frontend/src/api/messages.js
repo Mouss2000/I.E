@@ -86,6 +86,13 @@ const translations = new Map([
   ['Advance to the next workflow step or use an explicit exception command.', 'Validez l’étape suivante du parcours ou enregistrez une exception documentée.'],
   ['Document belongs to another tenant.', 'Ce document n’appartient pas au laboratoire connecté.'],
   ['Upload a non-empty file of at most 25 MB.', 'Choisissez un fichier non vide de 25 Mo maximum.'],
+  ['Upload a non-empty PNG or JPEG image of at most 2 MB.', 'Choisissez une image PNG ou JPEG non vide de 2 Mo maximum.'],
+  ['Upload a valid PNG or JPEG image of the stamp.', 'Choisissez une image PNG ou JPEG valide du cachet.'],
+  ['Use the YYYY-MM month format.', 'Choisissez un mois valide (AAAA-MM).'],
+  ['A bridge needs at least two elements.', 'Un bridge comporte au moins deux éléments : sélectionnez toutes ses dents.'],
+  ['Describe the implant (system, diameter, connection) for an implant crown.', 'Ajoutez une remarque « Implant » (système, diamètre, connexion) pour la couronne sur implant.'],
+  ['Use at most 10 remarks.', 'Dix remarques au maximum.'],
+  ['Enter a valid phone number or leave the field empty.', 'Saisissez un numéro de téléphone valide ou laissez le champ vide.'],
   ['Choose STL, PHOTO (JPEG/PNG), or DESIGN (PDF/STL/JPEG/PNG).', 'Formats acceptés : STL, photo JPEG/PNG ou design PDF/STL/JPEG/PNG.'],
   ['STL uploads must use the .stl extension.', 'Le fichier STL doit porter l’extension .stl.'],
   ['The uploaded data is not a valid finite STL mesh.', 'Le fichier ne contient pas un maillage STL valide avec des coordonnées finies.'],
@@ -129,6 +136,8 @@ export function frenchMessage(value, fallback = 'Action impossible. Vérifiez le
   const text = String(value ?? '').trim();
   if (!text) return fallback;
   if (translations.has(text)) return translations.get(text);
+  const guided = text.match(/^Choose a (form|material) allowed for (.+) \(tooth (\d+)\)\.$/);
+  if (guided) return `Dent ${guided[3]} : choisissez ${guided[1] === 'form' ? 'une forme' : 'un matériau'} compatible avec « ${guided[2]} ».`;
   const inspection = text.match(/^A passing (PHYSICAL|DIGITAL|MODEL|QUALITY) inspection for this revision\/attempt is required\.$/);
   if (inspection) return `Enregistrez un contrôle conforme « ${labelFor(inspection[1])} » pour cette version du dossier.`;
   if (/^Request failed with status code|^timeout of/.test(text)) return fallback;
@@ -140,7 +149,7 @@ const fieldLabels = { legal_name: 'Dénomination légale', address: 'Adresse du 
   file: 'Fichier', code: 'Code', quantity_changed: 'Quantité', inventory_item: 'Consommable', prescription: 'Dossier',
   delivery_date: 'Livraison prévue', production_method: 'Méthode de fabrication', analysis_validated: 'Analyse',
   reception_validated: 'Réception', quality_validated: 'Qualité', employee: 'Technicien', machine: 'Machine',
-  username: 'Identifiant', password: 'Mot de passe', email: 'Adresse e-mail' };
+  username: 'Identifiant', contact_phone: 'Téléphone', dentist_remarks: 'Remarques', clinical_items: 'Dents', password: 'Mot de passe', email: 'Adresse e-mail' };
 
 export function errorMessage(error) {
   const status = error?.response?.status;

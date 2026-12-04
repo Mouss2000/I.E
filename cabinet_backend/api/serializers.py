@@ -1,6 +1,7 @@
+import re
 from rest_framework import serializers
 from .models import (
-    Prescription, StaffMember, Equipment, StockItem,
+    Prescription,
     EmployeeProfile, Machine, Inventory, PartnerClinic, InventoryTransaction,
 )
 import math
@@ -23,9 +24,19 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError('Choisissez un compte actif de ce laboratoire.')
         return value
 
+    def validate_secondary_roles(self,value):
+        from .permissions import PRODUCTION_ROLES
+        if not isinstance(value,list) or any(r not in PRODUCTION_ROLES for r in value):
+            raise serializers.ValidationError('Postes secondaires : Réception, CAO, FAO ou Qualité uniquement.')
+        return list(dict.fromkeys(value))
+
     def validate(self,attrs):
         account=attrs.get('platform_account',getattr(self.instance,'platform_account',None))
         role=attrs.get('role',getattr(self.instance,'role',None))
+        if 'secondary_roles' in attrs or 'role' in attrs:
+            # The main post is never also a secondary one; couriers have no production posts.
+            secondary=attrs.get('secondary_roles',getattr(self.instance,'secondary_roles',[]) or [])
+            attrs['secondary_roles']=[] if role=='COURSIER' else [r for r in secondary if r!=role]
         if account:
             account_role=account.workstation_role if account.role=='LAB' else 'COURSIER'
             if account_role not in {role,'MANAGER'}:
@@ -33,7 +44,7 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
         return attrs
     class Meta:
         model = EmployeeProfile
-        fields = ['id', 'user', 'platform_account', 'name', 'role', 'contract_type', 'hire_date', 'is_available']
+        fields = ['id', 'user', 'platform_account', 'name', 'role', 'secondary_roles', 'contract_type', 'hire_date', 'is_available']
         read_only_fields = ['id']
 
 
@@ -78,6 +89,13 @@ class PartnerClinicSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'pickup_address', 'contact_phone', 'contact_email', 'linked_dentist', 'platform_dentist', 'payment_terms_days']
         read_only_fields = ['id']
 
+    def validate_contact_phone(self, value):
+        value = (value or '').strip()
+        digits = ''.join(ch for ch in value if ch.isdigit())
+        if value and (not re.fullmatch(r'[0-9 +().-]+', value) or not 9 <= len(digits) <= 15):
+            raise serializers.ValidationError('Enter a valid phone number or leave the field empty.')
+        return value
+
     def validate_platform_dentist(self, value):
         if value and (value.role != 'DENTIST' or not value.is_active):
             raise serializers.ValidationError('Choose an active platform dentist account.')
@@ -121,39 +139,6 @@ class InventoryTransactionSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(getattr(exc, 'message_dict', exc.messages)) from exc
         except IntegrityError as exc:
             raise serializers.ValidationError('Conflicting movement or invalid inventory correction.') from exc
-
-
-class StaffMemberSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = StaffMember
-        fields = '__all__'
-
-    def validate(self, attrs):
-        status = attrs.get('account_status', getattr(self.instance, 'account_status', 'A_CREER'))
-        username = attrs.get('account_username', getattr(self.instance, 'account_username', ''))
-        if status == 'ACTIF' and not username.strip():
-            raise serializers.ValidationError({'account_username': 'Renseignez un identifiant pour un compte actif.'})
-        return attrs
-
-
-class EquipmentSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Equipment
-        fields = '__all__'
-
-
-class StockItemSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = StockItem
-        fields = '__all__'
-        read_only_fields = ['updated_at']
-
-    def validate(self, attrs):
-        received = attrs.get('received_date', getattr(self.instance, 'received_date', None))
-        expiry = attrs.get('expiry_date', getattr(self.instance, 'expiry_date', None))
-        if received and expiry and expiry < received:
-            raise serializers.ValidationError({'expiry_date': 'La péremption doit être postérieure ou égale à la réception.'})
-        return attrs
 
 
 from .case_serializers import PrescriptionSerializer  # noqa: E402,F401

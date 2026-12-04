@@ -165,6 +165,8 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 30 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 EXTERNAL_DELIVERY_ENABLED = os.environ.get('EXTERNAL_DELIVERY_ENABLED', '0') == '1'
 CABINET_SIMULATION = os.environ.get('CABINET_SIMULATION', '0') == '1'
+# Each laboratory is reached at <identifier>.<suffix>; 'localhost' locally, a real domain once hosted.
+TENANT_DOMAIN_SUFFIX = os.environ.get('TENANT_DOMAIN_SUFFIX', 'localhost').strip().strip('.').lower() or 'localhost'
 if CABINET_SIMULATION:
     EXTERNAL_DELIVERY_ENABLED = False
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'

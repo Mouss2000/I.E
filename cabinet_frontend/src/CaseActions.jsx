@@ -97,20 +97,26 @@ export function WorkAction({ order, task, tasks, busy, planningCommand, progress
     ? `${task.estimated_duration_minutes} min de travail · machine réservée ${labTime(task.planned_start)}–${labTime(task.planned_end)}`
     : `${task.estimated_duration_minutes} min`);
   const allowed = !reason || Boolean(canSupervise && supervised);
+  // Step 8.11: the manager doing a technician's task is an intervention, recorded with its reason.
+  const intervention = role === 'MANAGER' && Boolean(task?.assigned_employee) && !['COMPLETED', 'CANCELLED'].includes(task?.status);
+  // Starting is the take-over moment: its reason is required. Later actions send one when written.
+  const missingReason = intervention && ['READY', 'SCHEDULED'].includes(task?.status) && !progressNotes.trim();
+  const reasonData = intervention && progressNotes.trim() ? { intervention_reason: progressNotes.trim() } : {};
   const start = ['READY', 'SCHEDULED'].includes(task?.status);
   const resume = ['PAUSED', 'BLOCKED'].includes(task?.status);
   return <div className="planning-step space-y-4"><div><strong>{task?.title || order.current_step.label}</strong><p>{task?.employee_name || (pending ? 'Affectation en cours…' : 'Responsable à affecter')}{task && ` · tentative ${task.production_attempt} · ${duration}`}</p>{task && <span className="text-xs text-teal-800">{pending ? 'Affectation en cours…' : taskLabels[task.status]}</span>}</div>
     {task?.assigned_employee && explainAssignment(task) && <p className="text-xs text-slate-600"><strong>Pourquoi cette affectation ?</strong> {explainAssignment(task)}</p>}
     {task && <p className="planning-times">Prévu : {labDateTime(task.planned_start)} → {labDateTime(task.planned_end)}<br />Réel : {labDateTime(task.actual_start)} → {labDateTime(task.actual_end)}</p>}
     {reason && <WaitingNotice>{reason}</WaitingNotice>}
+    {intervention && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">Tâche affectée à {task.employee_name || 'un collaborateur'}. De préférence, réaffectez-la à un collaborateur présent (Personnel → fiche). Pour intervenir vous-même, indiquez le motif dans le commentaire avant de démarrer : il est enregistré dans l’historique.</p>}
     {canSupervise && <p className="text-sm text-teal-800">Vous pouvez commencer maintenant : cochez le démarrage supervisé et indiquez le motif.</p>}
     {task?.blocking_reason && !reason && !pending && <WaitingNotice>{task.blocking_reason}</WaitingNotice>}
     {order.current_step?.next_requires_lot && createLot && ['MANAGER', 'FAO'].includes(role) && <LotPanel order={order} lots={lots} busy={busy} createLot={createLot} />}
     {canSupervise && <label className="flex gap-3 text-sm"><input type="checkbox" checked={supervised} onChange={e => setSupervised(e.target.checked)} />Démarrage supervisé par le responsable</label>}
-    {task?.can_operate && task.assigned_employee && !['COMPLETED', 'CANCELLED'].includes(task.status) && <ReasonNote label="Commentaire de progression / motif du blocage" value={progressNotes} onChange={setProgressNotes} presets={progressNotePresets(task)} required={task.resource_phase === 'CYCLE' || supervised && canSupervise} />}
+    {task?.can_operate && task.assigned_employee && !['COMPLETED', 'CANCELLED'].includes(task.status) && <ReasonNote label="Commentaire de progression / motif du blocage" value={progressNotes} onChange={setProgressNotes} presets={progressNotePresets(task)} required={missingReason || task.resource_phase === 'CYCLE' || supervised && canSupervise} />}
     {allowed && task && <>
-      {(start || resume) && <PrimaryButton disabled={busy || supervised && !progressNotes.trim()} onClick={async () => { if (await planningCommand(task, resume ? 'resume' : 'start', supervised ? { start_now: true } : {})) setSupervised(false); }}>{supervised ? 'Démarrer maintenant et replanifier' : resume ? 'Reprendre' : 'Démarrer'}</PrimaryButton>}
-      {task.status === 'IN_PROGRESS' && (!task.resource_phase || task.resource_phase === 'MANUAL') && <PrimaryButton disabled={busy} onClick={() => planningCommand(task, 'complete')}>Terminer l’étape</PrimaryButton>}
+      {(start || resume) && <PrimaryButton disabled={busy || missingReason || supervised && !progressNotes.trim()} onClick={async () => { if (await planningCommand(task, resume ? 'resume' : 'start', { ...(supervised ? { start_now: true } : {}), ...reasonData })) setSupervised(false); }}>{supervised ? 'Démarrer maintenant et replanifier' : resume ? 'Reprendre' : 'Démarrer'}</PrimaryButton>}
+      {task.status === 'IN_PROGRESS' && (!task.resource_phase || task.resource_phase === 'MANUAL') && <PrimaryButton disabled={busy || missingReason} onClick={() => planningCommand(task, 'complete', reasonData)}>Terminer l’étape</PrimaryButton>}
       <EquipmentControls task={task} busy={busy} notes={progressNotes} command={planningCommand} ActionButton={PrimaryButton} />
     </>}
   </div>;

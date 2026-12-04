@@ -180,3 +180,28 @@ class PlanningEvent(ImmutableEvidence):
     class Meta:
         ordering = ['-created_at', 'id']
         indexes = [models.Index(fields=['created_at', 'kind'], name='planning_event_time')]
+
+
+class EmployeeCertification(models.Model):
+    """Diploma or certification record (no document stored, by owner decision).
+
+    Informational only: an expired certification warns the manager but never blocks the
+    planner. Blocking stays on EmployeeQualification.valid_until.
+    """
+    KINDS = [('DIPLOME', 'Diplôme'), ('CERTIFICATION', 'Certification'), ('FORMATION', 'Formation')]
+    employee = models.ForeignKey('api.EmployeeProfile', on_delete=models.CASCADE, related_name='certifications')
+    kind = models.CharField(max_length=14, choices=KINDS, default='CERTIFICATION')
+    title = models.CharField(max_length=160)
+    issuer = models.CharField(max_length=160, blank=True)
+    obtained_on = models.DateField()
+    expires_on = models.DateField(null=True, blank=True)
+    qualification = models.SlugField(max_length=64, blank=True)
+    notes = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['employee_id', 'expires_on', 'pk']
+        constraints = [models.CheckConstraint(
+            condition=models.Q(expires_on__isnull=True) | models.Q(expires_on__gte=models.F('obtained_on')),
+            name='certification_expiry_after_obtained')]

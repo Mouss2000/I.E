@@ -112,6 +112,14 @@ class PrescriptionCQRSTests(WorkflowFixtures, TenantTestCase):
         self.assertEqual(order.status, 'DEMANDE_RECUE')
         self.assertEqual(order.audit_history.count(), 1)
 
+    def test_case_carries_the_practice_phone_for_whatsapp_messages(self):
+        from .models import PartnerClinic
+        order = self.create_order()
+        self.assertEqual(self.client.get('/api/prescriptions/').data['results'][0]['clinic_phone'], '')
+        order.partner_clinic = PartnerClinic.objects.create(name='Phone clinic', pickup_address='Test road', contact_phone='0612345678')
+        order.save()
+        self.assertEqual(self.client.get('/api/prescriptions/').data['results'][0]['clinic_phone'], '0612345678')
+
     def test_list_caches_active_orders_and_retains_optional_completed_orders(self):
         active = self.create_order()
         completed = self.create_order()
@@ -135,6 +143,32 @@ class PrescriptionCQRSTests(WorkflowFixtures, TenantTestCase):
             self.deliver_case(active)
         self.assertEqual(self.client.get('/api/prescriptions/').data['results'], [])
         self.assertEqual(cache.get('active_orders')['rows'], [])
+
+    def test_startup_list_keeps_open_and_recent_history_and_searches_old_cases(self):
+        from datetime import datetime, timedelta, timezone as utc
+        from django.utils import timezone
+        from .models import PartnerClinic
+        clinic = PartnerClinic.objects.create(name='Clinique Ancienne', pickup_address='Test road')
+        def priced(patient_ref):
+            return Prescription.objects.create(patient_ref=patient_ref, dentist_name='Clinic', tooth_number=11, shade='A2',
+                material='Zircone', disinfected=True, accepted=True, partner_clinic=clinic, base_amount=500, total_price=500)
+        with patch('django.utils.timezone.now', return_value=datetime(2026, 1, 5, 12, tzinfo=utc.utc)):
+            old = priced('OLD-777')
+            self.deliver_case(old)
+        active, recent = priced('OPEN-1'), priced('RECENT-1')
+        self.deliver_case(recent)
+        since = (timezone.localdate() - timedelta(days=60)).isoformat()
+        rows = self.client.get('/api/prescriptions/', {'include_completed': 'true', 'closed_since': since}).data['results']
+        self.assertEqual({row['patient_ref'] for row in rows}, {'OPEN-1', 'RECENT-1'})
+        full = self.client.get('/api/prescriptions/', {'include_completed': 'true'}).data['results']
+        self.assertEqual(len(full), 3)  # unchanged without closed_since
+        archived = self.client.get('/api/prescriptions/', {'scope': 'archived', 'search': 'old-7'}).data['results']
+        self.assertEqual([row['patient_ref'] for row in archived], ['OLD-777'])
+        by_clinic = self.client.get('/api/prescriptions/', {'scope': 'archived', 'search': 'ancienne'}).data['results']
+        self.assertEqual([row['patient_ref'] for row in by_clinic], ['RECENT-1', 'OLD-777'])  # newest first
+        for bad in ['2026-13-01', 'nope', '2026-1-1']:
+            response = self.client.get('/api/prescriptions/', {'include_completed': 'true', 'closed_since': bad})
+            self.assertEqual(response.status_code, 400, bad)
 
     def test_non_status_writes_refresh_serialized_cache(self):
         order = self.create_order()

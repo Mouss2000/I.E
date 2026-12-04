@@ -15,13 +15,38 @@ def actor_role(request):
     return 'COURIER' if role == 'COURSIER' else role
 
 
+PRODUCTION_ROLES = ('RECEPTION', 'CAO', 'FAO', 'QUALITE')
+
+
+def employee_roles(employee):
+    """Main post first, then the secondary production posts (Step 8.11)."""
+    extra = [r for r in (employee.secondary_roles or []) if r in PRODUCTION_ROLES and r != employee.role]
+    return (employee.role, *extra)
+
+
+def actor_roles(request):
+    """The posts this actor may act as: the main post, plus a technician's secondary posts.
+
+    Managers, accounting and couriers keep their single role. Secondary posts come from the
+    planner profile linked to the account, so the manager controls them from Personnel.
+    """
+    role = actor_role(request)
+    if role not in PRODUCTION_ROLES:
+        return (role,) if role else ()
+    from .models import EmployeeProfile
+    user = request.user
+    lookup = {'platform_account_id': user.pk} if isinstance(user, PlatformAccount) else {'user_id': user.pk}
+    extra = EmployeeProfile.objects.filter(**lookup).values_list('secondary_roles', flat=True).first() or []
+    return (role, *[r for r in extra if r in PRODUCTION_ROLES and r != role])
+
+
 def can_operate_task(task, request, role=None):
     """Assignment permission only; task readiness is checked separately."""
-    role = role or actor_role(request)
-    if role == 'MANAGER':
+    roles = (role,) if isinstance(role, str) else tuple(role or actor_roles(request))
+    if 'MANAGER' in roles:
         return True
     employee = task.assigned_employee
-    if not employee or role != task.required_role:
+    if not employee or task.required_role not in roles:
         return False
     return (employee.platform_account_id == request.user.pk
             if isinstance(request.user, PlatformAccount) else employee.user_id == request.user.pk)

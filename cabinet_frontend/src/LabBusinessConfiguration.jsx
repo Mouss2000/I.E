@@ -2,24 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import api from './api/client';
 import platform from './api/platform';
 import { acceptsQuantity, allRows, quantityInput, quantityText, workstation } from './api/contracts';
-import LabConfiguration from './LabConfiguration';
 import LaboratoryIdentity from './LaboratoryIdentity';
 import OperationsDashboard from './OperationsDashboard';
 
-const roles = [['RECEPTION', 'Réception'], ['CAO', 'CAO'], ['FAO', 'FAO'], ['QUALITE', 'Qualité'], ['COURSIER', 'Coursier']];
 const sections = {
-  personnel: {
-    label: 'Personnel', endpoint: 'employee-profiles', singular: 'un profil',
-    description: 'Rôles métier, contrats et disponibilité de votre équipe.',
-    fields: [
-      { key: 'user', label: 'Identifiant du collaborateur', type: 'number', min: 1, step: 1, hint: 'Identifiant du compte associé au membre de l’équipe.' },
-      { key: 'role', label: 'Rôle', options: roles },
-      { key: 'contract_type', label: 'Contrat', options: [['CDI', 'CDI'], ['CDD', 'CDD'], ['STAGE', 'Stage']] },
-      { key: 'hire_date', label: 'Date d’embauche', type: 'date' },
-      { key: 'is_available', label: 'Disponible', type: 'checkbox', initial: true },
-    ],
-    columns: [['user', 'Utilisateur'], ['role', 'Rôle'], ['contract_type', 'Contrat'], ['hire_date', 'Embauche'], ['is_available', 'Disponibilité']],
-  },
   machines: {
     label: 'Parc Machine', endpoint: 'machines', singular: 'une machine',
     description: 'Capacité de production et état de vos équipements.',
@@ -39,7 +25,6 @@ const sections = {
       { key: 'quantity', label: 'Quantité initiale', type: 'number', min: 0, step: '0.01', decimal: true, createOnly: true, hint: 'Après création, le solde suit les mouvements de stock.' },
       { key: 'unit', label: 'Unité', createOnly: true, options: [['DISQUE', 'Disque'], ['GRAMMES', 'Grammes'], ['UNITES', 'Unités']] },
       { key: 'alert_threshold', label: 'Seuil d’alerte', type: 'number', min: 0, step: '0.01', decimal: true },
-      { key: 'unit_cost', label: 'Coût unitaire de référence (MAD)', type: 'number', min: 0, step: '0.01', decimal: true, optional: true, hint: 'Facultatif. Conservé dans chaque nouveau mouvement pour valoriser les pertes.' },
     ],
     columns: [['material_name', 'Matériau'], ['quantity', 'Quantité'], ['unit', 'Unité'], ['alert_threshold', 'Seuil'], ['is_low_stock', 'Niveau']],
   },
@@ -49,9 +34,9 @@ const sections = {
     fields: [
       { key: 'name', label: 'Nom du cabinet', maxLength: 120 },
       { key: 'pickup_address', label: 'Adresse de ramassage', type: 'textarea' },
-      { key: 'contact_phone', label: 'Téléphone', type: 'tel', maxLength: 30 },
+      { key: 'contact_phone', label: 'Téléphone', type: 'tel', maxLength: 30, optional: true, hint: 'Facultatif : mobile du cabinet pour les messages WhatsApp. Videz le champ pour le retirer.' },
       { key: 'contact_email', label: 'E-mail du cabinet', type: 'email', optional: true },
-      { key: 'payment_terms_days', label: 'Délai de paiement (jours)', type: 'number', min: 0, max: 120, step: 1, initial: 60, hint: 'De 0 à 120 jours, 60 par défaut. Affiché sur le suivi des factures ; aucune pénalité calculée.' },
+      { key: 'payment_terms_days', label: 'Délai de paiement (jours)', type: 'number', min: 0, max: 120, step: 1, initial: 5, hint: 'De 0 à 120 jours, 5 par défaut. Affiché sur le suivi des factures ; aucune pénalité calculée.' },
       { key: 'platform_dentist', label: 'Compte dentiste de la plateforme', type: 'number', min: 1, step: 1, hint: 'Associez le compte pour rendre ce cabinet disponible dans ses prescriptions.' },
       { key: 'linked_dentist', label: 'ID utilisateur du dentiste', type: 'number', min: 1, step: 1, optional: true, hint: 'Facultatif : identifiant d’un utilisateur Django existant.' },
     ],
@@ -75,13 +60,12 @@ function cellValue(section, row, key) {
   if (['quantity', 'alert_threshold', 'unit_cost'].includes(key)) return quantityText(value);
   const options = section.fields.find(field => field.key === key)?.options;
   if (options) return options.find(([id]) => id === value)?.[1] || value;
-  if (key === 'user') return row.name || `#${value}`;
   if (key === 'linked_dentist') return `#${value}`;
   if (key === 'hire_date') return new Intl.DateTimeFormat('fr-FR').format(new Date(`${value}T12:00:00`));
   return typeof value === 'number' ? value.toLocaleString('fr-FR') : value;
 }
 
-function ResourceTable({ section, active, labelledBy }) {
+function ResourceTable({ section, active, labelledBy, onRestock }) {
   const [dentists, setDentists] = useState([]);
   const role = workstation();
   const canWrite = (section.endpoint === 'partner-clinics' ? ['MANAGER', 'RECEPTION'] : ['inventory', 'machines'].includes(section.endpoint) ? ['MANAGER', 'FAO'] : ['MANAGER']).includes(role);
@@ -176,21 +160,20 @@ function ResourceTable({ section, active, labelledBy }) {
     {deleting && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-400/20 bg-red-400/10 p-4 text-sm"><p>Supprimer « {rowName(deleting)} » ? Cette action est définitive.</p><div className="flex gap-3"><button type="button" disabled={saving} onClick={() => setDeleting(null)} className={buttonClass}>Annuler</button><button type="button" disabled={saving} onClick={remove} className="rounded-xl bg-red-500 px-3 py-2 disabled:opacity-40">{saving ? 'Suppression…' : 'Confirmer la suppression'}</button></div></div>}
     <div className="flex flex-wrap items-center gap-3"><input type="search" aria-label={`Rechercher dans ${section.label}`} placeholder="Rechercher dans les fiches…" value={query} onChange={event => setQuery(event.target.value)} className={`${inputClass} sm:max-w-sm`} /><button type="button" disabled={loading || saving} onClick={refresh} className={buttonClass}>Actualiser</button><span className="text-xs text-slate-500">{visibleRows.length} fiche(s)</span></div>
     <div aria-busy={loading} className="overflow-x-auto rounded-xl border border-slate-200/80"><table className="w-full min-w-[640px] text-left text-sm"><caption className="sr-only">{section.label} du laboratoire</caption><thead className="bg-white text-xs uppercase tracking-wide text-slate-500"><tr>{section.columns.map(([key, label]) => <th scope="col" key={key} className="px-4 py-3 font-medium">{label}</th>)}<th scope="col" className="px-4 py-3 text-right font-medium">Actions</th></tr></thead><tbody>
-      {loading ? <tr><td colSpan={section.columns.length + 1} role="status" className="p-10 text-center text-slate-500">Chargement…</td></tr> : !visibleRows.length ? <tr><td colSpan={section.columns.length + 1} className="p-10 text-center text-slate-500">{error ? 'Les fiches ne sont pas disponibles.' : query ? 'Aucun résultat pour cette recherche.' : 'Aucune fiche. Ajoutez votre première entrée.'}</td></tr> : visibleRows.map(row => <tr key={row.id} className="border-t border-slate-200/80 text-slate-600 hover:bg-white">{section.columns.map(([key]) => <td key={key} className="max-w-xs whitespace-pre-line break-words px-4 py-4">{cellValue(section, row, key)}</td>)}<td className="px-4 py-4"><div className="flex justify-end gap-2"><button type="button" disabled={saving || !canWrite} aria-label={`Modifier ${rowName(row)}`} onClick={() => openEditor(row)} className={buttonClass}>Modifier</button><button type="button" disabled={saving || !canWrite || section.endpoint === 'inventory'} title={section.endpoint === 'inventory' ? 'Historique de stock conservé' : undefined} aria-label={`Supprimer ${rowName(row)}`} onClick={() => { setDeleting(row); setEditor(null); setNotice(''); }} className={`${buttonClass} text-red-700`}>Supprimer</button></div></td></tr>)}
+      {loading ? <tr><td colSpan={section.columns.length + 1} role="status" className="p-10 text-center text-slate-500">Chargement…</td></tr> : !visibleRows.length ? <tr><td colSpan={section.columns.length + 1} className="p-10 text-center text-slate-500">{error ? 'Les fiches ne sont pas disponibles.' : query ? 'Aucun résultat pour cette recherche.' : 'Aucune fiche. Ajoutez votre première entrée.'}</td></tr> : visibleRows.map(row => <tr key={row.id} className="border-t border-slate-200/80 text-slate-600 hover:bg-white">{section.columns.map(([key]) => <td key={key} className="max-w-xs whitespace-pre-line break-words px-4 py-4">{cellValue(section, row, key)}</td>)}<td className="px-4 py-4"><div className="flex justify-end gap-2">{onRestock && <button type="button" disabled={saving} aria-label={`Réapprovisionner ${rowName(row)}`} onClick={() => onRestock(row)} className={buttonClass}>Réapprovisionner</button>}<button type="button" disabled={saving || !canWrite} aria-label={`Modifier ${rowName(row)}`} onClick={() => openEditor(row)} className={buttonClass}>Modifier</button><button type="button" disabled={saving || !canWrite || section.endpoint === 'inventory'} title={section.endpoint === 'inventory' ? 'Historique de stock conservé' : undefined} aria-label={`Supprimer ${rowName(row)}`} onClick={() => { setDeleting(row); setEditor(null); setNotice(''); }} className={`${buttonClass} text-red-700`}>Supprimer</button></div></td></tr>)}
     </tbody></table></div>
   </section>;
 }
 
-export function LaboratoryResource({ resource, labelledBy }) {
+export function LaboratoryResource({ resource, labelledBy, onRestock }) {
   const key = resource === 'materials' ? 'stock' : resource;
-  const section = resource === 'materials' ? { ...sections.stock, label: 'Matériaux', description: 'Catalogue des matières et consommables pour la fabrication des prothèses.' } : sections[key];
-  return <ResourceTable active={`inventory-${resource}`} labelledBy={labelledBy} section={section} />;
+  const section = resource === 'materials' ? { ...sections.stock, label: 'Matériaux', description: 'Catalogue des matières. Seuil : quantité minimale ; à ce niveau ou en dessous, la matière passe en « Stock faible » et une alerte apparaît. La quantité change uniquement par un mouvement (Réapprovisionner).' } : sections[key];
+  return <ResourceTable active={`inventory-${resource}`} labelledBy={labelledBy} section={section} onRestock={resource === 'materials' && ['MANAGER', 'FAO', 'RECEPTION'].includes(workstation()) ? onRestock : undefined} />;
 }
 
-export default function LabBusinessConfiguration({ target }) {
-  const [active, setActive] = useState('personnel');
-  const [legacy, setLegacy] = useState(Boolean(target));
-  if (legacy) return <div className="space-y-5"><button type="button" onClick={() => setLegacy(false)} className={buttonClass}>← Configuration métier</button><LabConfiguration target={target} /></div>;
+export default function LabBusinessConfiguration() {
+  // Personnel is managed only from the sidebar tab "Personnel" (2 Dec: duplicate removed).
+  const [active, setActive] = useState('machines');
   return <div className="space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-teal-700">Administration du laboratoire</p><h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">Configuration</h1><p className="mt-2 text-sm text-slate-500">Organisez les ressources et les partenaires de votre laboratoire.</p></div><button type="button" onClick={() => setLegacy(true)} className={buttonClass}>Anciennes fiches</button></div>
     <LaboratoryIdentity />

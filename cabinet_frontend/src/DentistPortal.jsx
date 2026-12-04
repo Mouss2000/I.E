@@ -6,7 +6,7 @@ import { Button, control, Feedback, Field, Paged, Panel } from './IntegrationUI'
 import CaseWorkspace from './CaseWorkspace';
 import ToothPicker from './ToothPicker';
 import ChoiceWithOther from './ChoiceWithOther';
-import { formOptions, functionOptions, shadeOptions } from './prescriptionOptions';
+import { IMPLANT_WORK_TYPE, formOptions, functionOptions, itemPrice, missingInformation, remarkCategories, shadeOptions, withWorkType, workTypes } from './prescriptionOptions';
 import { applyFirstToAll, toggleTooth } from './toothPickerHelpers';
 import shadeGuide from './assets/shade-guide.png';
 import { dentistAction } from './workQueueHelpers';
@@ -45,6 +45,7 @@ function DentistForm({ onSuccess }) {
   const [patient, setPatient] = useState(''); const [items, setItems] = useState([]);
   const [track, setTrack] = useState('PHYSIQUE'); const [service, setService] = useState('STANDARD');
   const [disinfected, setDisinfected] = useState(false); const [design, setDesign] = useState(false);
+  const [remarks, setRemarks] = useState([]);
   const [file, setFile] = useState(null); const [created, setCreated] = useState(null); const [uploaded, setUploaded] = useState(false);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [clinicError, setClinicError] = useState('');
   const [reload, setReload] = useState(0); const [pin, setPin] = useState('');
@@ -77,9 +78,14 @@ function DentistForm({ onSuccess }) {
     return () => { clearTimeout(timer); abort.abort(); };
   }, [lab, service, track, items.length, capacityTeeth, created]);
   const capacityMatches = capacity?.laboratory_id === lab && capacity?.delivery_service === service && capacity?.impression_type === track && capacity?.clinical_item_count === items.length && capacity?.teeth === capacityTeeth;
-  const update = (index, key, value) => setItems(items.map((item, i) => i === index ? { ...item, [key]: value } : item));
-  const priced = catalog && items.every(item => Object.hasOwn(catalog.materials, item.material));
-  const base = priced ? items.reduce((sum, item) => sum + Number(catalog.materials[item.material]), 0) : null;
+  const update = (index, key, value) => setItems(items.map((item, i) => i === index ? (key === 'function' ? withWorkType(item, value) : { ...item, [key]: value }) : item));
+  const missing = missingInformation({ lab, clinic, patient, items, remarks, track, file, uploaded, disinfected });
+  const needsImplant = items.some(item => item.function === 'Couronne sur implant');
+  const updateRemark = (index, key, value) => setRemarks(remarks.map((remark, i) => i === index ? { ...remark, [key]: value } : remark));
+  const priced = catalog && items.every(item => itemPrice(item, catalog) != null);
+  const base = priced ? items.reduce((sum, item) => sum + itemPrice(item, catalog), 0) : null;
+  const implantCount = items.filter(item => item.function === IMPLANT_WORK_TYPE).length;
+  const implantTotal = implantCount * Number(catalog?.implant_supplement || 0);
   const estimate = base == null || service === 'NEXT_DAY' ? null : base * (service === 'EXPRESS' ? 1 + Number(catalog.express_rate) : 1);
   async function submit(event) {
     event.preventDefault(); if (busy) return;
@@ -89,12 +95,14 @@ function DentistForm({ onSuccess }) {
       if (new Set(items.map(item => Number(item.tooth_number))).size !== items.length) throw new Error('Chaque dent doit être distincte.');
       if (track === 'NUMERIQUE' && !file && !uploaded) throw new Error('Choisissez le fichier STL à téléverser.');
       if (file && (!file.name.toLowerCase().endsWith('.stl') || !file.size || file.size > 25 * 1024 * 1024)) throw new Error('Choisissez un STL non vide de 25 Mo maximum.');
+      if (!created && missing.length) throw new Error(`Il manque : ${missing.join(' ; ')}.`);
       let order = created;
       if (!order) {
         const response = await submitRequest.current(platform, 'dentist/orders/', {
           laboratory_id: lab, partner_clinic: Number(clinic), patient_ref: patient,
           clinical_items: items.map(item => ({ ...item, tooth_number: Number(item.tooth_number) })),
           impression_type: track, delivery_service: service, disinfected, design_validation_requested: design,
+          dentist_remarks: remarks.map(remark => ({ category: remark.category, text: remark.text.trim() })),
         });
         order = response.data; setCreated(order); setPin(order.delivery_pin_once || '');
       }
@@ -118,17 +126,27 @@ function DentistForm({ onSuccess }) {
       <img src={shadeGuide} alt="Guide de teintes VITA" className="max-h-40 rounded-xl bg-white object-contain" />
       <ToothPicker selected={items.map(item => item.tooth_number)} onToggle={tooth => setItems(current => toggleTooth(current, tooth))} disabled={busy || Boolean(created)} error={items.length ? '' : 'Sélectionnez au moins une dent sur le schéma.'} />
       <div className="space-y-4">{items.map((item, index) => <fieldset key={item.tooth_number} className="min-w-0 space-y-3 rounded-xl border border-slate-200/80 p-4"><legend className="px-1 font-medium text-slate-800">Dent {item.tooth_number}</legend><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <ChoiceWithOther label="Fonction" options={functionOptions} maxLength={100} value={item.function} onChange={value => update(index, 'function', value)} />
-        <ChoiceWithOther label="Forme" options={formOptions} maxLength={100} value={item.form} onChange={value => update(index, 'form', value)} />
+        <ChoiceWithOther label="Type de travail" options={functionOptions} maxLength={100} value={item.function} onChange={value => update(index, 'function', value)} />
+        <ChoiceWithOther label="Forme" options={workTypes[item.function]?.forms || formOptions} allowOther={!workTypes[item.function]} maxLength={100} value={item.form} onChange={value => update(index, 'form', value)} />
         <ChoiceWithOther label="Teinte" options={shadeOptions} maxLength={10} value={item.shade} onChange={value => update(index, 'shade', value)} />
-        <Field label="Matériau"><select className={control} required value={item.material} onChange={e => update(index, 'material', e.target.value)}><option value="">Choisir</option>{Object.entries(catalog?.materials || {}).map(([name, amount]) => <option key={name} value={name}>{name} · {money(amount)}</option>)}</select></Field>
-      </div><div className="flex flex-wrap gap-3">{index === 0 && items.length > 1 && <Button onClick={() => setItems(applyFirstToAll(items))}>Appliquer à toutes les dents</Button>}<Button onClick={() => setItems(current => toggleTooth(current, item.tooth_number))}>Retirer cette dent</Button></div></fieldset>)}</div>
+        <Field label="Matériau"><select className={control} required value={item.material} onChange={e => update(index, 'material', e.target.value)}><option value="">Choisir</option>{Object.entries(catalog?.materials || {}).filter(([name]) => !workTypes[item.function] || workTypes[item.function].materials.includes(name)).map(([name]) => <option key={name} value={name}>{name} · {money(itemPrice({ ...item, material: name }, catalog))}</option>)}</select></Field>
+      </div>{workTypes[item.function] && <p className="text-sm text-slate-600">{workTypes[item.function].hint}</p>}<div className="flex flex-wrap gap-3">{index === 0 && items.length > 1 && <Button onClick={() => setItems(applyFirstToAll(items))}>Appliquer à toutes les dents</Button>}<Button onClick={() => setItems(current => toggleTooth(current, item.tooth_number))}>Retirer cette dent</Button></div></fieldset>)}</div>
       <div className="grid gap-4 sm:grid-cols-2"><Field label="Empreinte"><select className={control} value={track} onChange={e => { setTrack(e.target.value); setFile(null); }}><option value="PHYSIQUE">Physique · collecte coursier</option><option value="NUMERIQUE">Numérique · fichier STL</option></select></Field><Field label="Service de livraison"><select className={control} value={service} onChange={e => setService(e.target.value)}><option value="STANDARD">Standard J+4</option><option value="EXPRESS">Express J+2 · +30 %</option><option value="NEXT_DAY">J+1 · devis manuel laboratoire</option></select></Field></div>
+      <section aria-label="Remarques au laboratoire" className="space-y-3 rounded-xl border border-slate-200/80 p-4">
+        <h3 className="font-medium text-slate-800">Remarques au laboratoire</h3>
+        <p className="text-sm text-slate-600">Classez chaque remarque par type pour que le bon poste la lise.{needsImplant && ' Une remarque « Implant » est obligatoire pour une couronne sur implant.'}</p>
+        {remarks.map((remark, index) => <div key={remark.key} className="grid gap-3 sm:grid-cols-[14rem_1fr_auto] sm:items-end">
+          <Field label={`Type de la remarque ${index + 1}`}><select className={control} value={remark.category} onChange={e => updateRemark(index, 'category', e.target.value)}>{remarkCategories.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
+          <Field label={`Remarque ${index + 1}`}><input className={control} maxLength={500} value={remark.text} onChange={e => updateRemark(index, 'text', e.target.value)} /></Field>
+          <Button onClick={() => setRemarks(remarks.filter((_, i) => i !== index))}>Retirer la remarque {index + 1}</Button>
+        </div>)}
+        {remarks.length < 10 && <Button onClick={() => setRemarks([...remarks, { key: crypto.randomUUID(), category: needsImplant && !remarks.some(r => r.category === 'IMPLANT') ? 'IMPLANT' : 'AUTRE', text: '' }])}>Ajouter une remarque</Button>}
+      </section>
       <label className="flex gap-3 text-sm"><input type="checkbox" checked={design} onChange={e => setDesign(e.target.checked)} />Demander une validation du design avant fabrication</label>
       <label className="flex gap-3 text-sm"><input required type="checkbox" checked={disinfected} onChange={e => setDisinfected(e.target.checked)} />Je confirme la désinfection selon le protocole.</label>
     </fieldset>
     {track === 'NUMERIQUE' && <FilePicker label="Fichier STL réel · 25 Mo maximum" required={!uploaded} disabled={busy} accept=".stl" file={file} onChange={setFile} />}
-    <p className="text-sm text-slate-600">Base catalogue : {base == null ? 'Choisir les matériaux' : money(base)} · Estimation : {money(estimate)}. Le serveur confirme le montant à l’enregistrement.</p>
+    <p className="text-sm text-slate-600">Base catalogue : {base == null ? 'Choisir les matériaux' : money(base)}{base != null && implantTotal > 0 && ` (dont supplément implant ${money(implantTotal)})`} · Estimation : {money(estimate)}. Le serveur confirme le montant à l’enregistrement.</p>
     {capacityMatches && capacity.feasible === true && !created && <p role="status" className="text-sm text-slate-600">Première date estimée : {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeZone: 'Africa/Casablanca' }).format(new Date(`${capacity.earliest_feasible_date}T12:00:00Z`))}. Date provisoire, hors transport et attente de validation ; le laboratoire confirme le parcours et la date.</p>}
     {capacityMatches && capacity.feasible === false && !created && <aside role="status" aria-label="Capacité indicative" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
       <p>Le laboratoire est chargé à cette date. Date de livraison réaliste : {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeZone: 'Africa/Casablanca' }).format(new Date(`${capacity.earliest_feasible_date}T12:00:00Z`))}.</p>
@@ -138,6 +156,9 @@ function DentistForm({ onSuccess }) {
         {service !== 'STANDARD' && <Button disabled={busy} onClick={() => { setCapacity(null); setService(service === 'NEXT_DAY' ? 'EXPRESS' : 'STANDARD'); }}>Choisir un délai plus long</Button>}
       </div>
     </aside>}
+    {!created && <div role="status" aria-label="Vérification de la prescription" className={`rounded-xl p-3 text-sm ${missing.length ? 'bg-amber-50 text-amber-950' : 'bg-emerald-50 text-emerald-900'}`}>
+      {missing.length ? <><p className="font-medium">Avant l’envoi, il manque :</p><ul className="list-disc pl-5">{missing.map(entry => <li key={entry}>{entry}</li>)}</ul></> : <p>Prescription complète : prête à être envoyée.</p>}
+    </div>}
     <button disabled={busy || !catalog || !clinic || Boolean(clinicError) || !items.length} className="rounded-xl bg-teal-600 px-5 py-3 disabled:opacity-40">{busy ? 'Enregistrement…' : created ? 'Réessayer le téléversement STL' : 'Envoyer la prescription'}</button>
   </Panel></form>;
 }

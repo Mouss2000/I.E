@@ -45,6 +45,7 @@ class Command(BaseCommand):
                 ('Demo CAD A', 'LAB', 'CAO'), ('Demo CAD B', 'LAB', 'CAO'),
                 ('Demo Fabrication', 'LAB', 'FAO'), ('Demo Quality', 'LAB', 'QUALITE'),
                 ('Demo Dentist', 'DENTIST', 'MANAGER'), ('Demo Courier', 'COURIER', 'MANAGER'),
+                ('Demo Admin', 'ADMIN', 'MANAGER'),
             ]
             accounts = {}
             from customers.views import login_key

@@ -85,6 +85,30 @@ def save_attachment(order, uploaded, kind, actor):
     return attachment
 
 
+def clean_stamp_image(uploaded):
+    """Accept a JPEG/PNG stamp up to 2 MB and re-encode it as a bounded PNG (drops metadata and payloads)."""
+    from PIL import Image
+    if uploaded is None or uploaded.size <= 0 or uploaded.size > 2 * 1024 * 1024:
+        raise ValidationError('Upload a non-empty PNG or JPEG image of at most 2 MB.')
+    content = uploaded.read(2 * 1024 * 1024 + 1)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(content)) as image:
+                if image.format not in {'PNG', 'JPEG'} or image.width * image.height > 20000000:
+                    raise ValueError('Unsupported image')
+                image.load()
+                image = image.convert('RGBA')
+                image.thumbnail((800, 800))
+                output = io.BytesIO()
+                image.save(output, format='PNG', optimize=True)
+                return output.getvalue()
+    except ValidationError:
+        raise
+    except Exception as exc:
+        raise ValidationError('Upload a valid PNG or JPEG image of the stamp.') from exc
+
+
 def qr_png(order):
     import qrcode
     from .case_commands import qr_token
@@ -101,8 +125,15 @@ def document_identity():
     if not name:
         name = (getattr(connection.tenant, 'name', '') or
                 Client.objects.filter(schema_name=connection.schema_name).values_list('name', flat=True).first() or 'Laboratoire')
+    stamp = b''
+    if profile.stamp_storage_name:
+        try:
+            with private_open(profile.stamp_storage_name) as handle:
+                stamp = handle.read()
+        except (OSError, ValidationError):
+            stamp = b''
     return {'name': name, 'address': profile.address, 'city': profile.city,
-            'phone': profile.phone, 'email': profile.email,
+            'phone': profile.phone, 'email': profile.email, 'stamp': stamp,
             'footer': ' \u00b7 '.join(f'{label} {value}' for label, value in [
                 ('ICE', profile.ice), ('IF', profile.identifiant_fiscal),
                 ('RC', profile.registre_commerce), ('Patente', profile.patente)] if value)}
@@ -143,6 +174,13 @@ def pdf_document(title, lines, *, images=(), trailer=()):
             flow += [Spacer(1, 10), table]
         else:
             flow.append(Paragraph(escape(str(line)), styles['Italic']))
+    if identity['stamp']:
+        from reportlab.platypus import KeepTogether
+        from reportlab.lib.enums import TA_RIGHT
+        from reportlab.lib.styles import ParagraphStyle
+        caption = ParagraphStyle('StampCaption', parent=styles['BodyText'], alignment=TA_RIGHT)
+        flow.append(KeepTogether([Spacer(1, 20), Paragraph('Cachet et signature du laboratoire', caption), Spacer(1, 4),
+            Image(io.BytesIO(identity['stamp']), width=160, height=100, kind='proportional', hAlign='RIGHT')]))
 
     def footer(page, document):
         if not identity['footer']:
@@ -187,8 +225,10 @@ def delivery_slip(order):
                .values_list('created_at', flat=True).first())
     dates = [['Date', 'Valeur'], ['Édité le', _fr_date(timezone.now())],
              ['Expédié le', _fr_date(shipped)], ['Livraison prévue', _fr_date(order.delivery_date)]]
-    lots = [[lot.code, lot.machine.name if lot.machine_id else '—'] for lot in order.production_lots.select_related('machine')]
-    trace = [['Lot de production', 'Machine'], *(lots or [['Aucun lot lié', '—']])]
+    lots = [[lot.code, lot.inventory_item.material_name if lot.inventory_item_id else '—', lot.supplier_lot or '—',
+             lot.machine.name if lot.machine_id else '—']
+            for lot in order.production_lots.select_related('machine', 'inventory_item')]
+    trace = [['Lot de production', 'Matériau', 'N° lot fournisseur', 'Machine'], *(lots or [['Aucun lot lié', '—', '—', '—']])]
     signatures = [['Remis par (coursier)', 'Reçu par (cabinet)'],
                   ['Nom :\nDate / heure :\nSignature :', 'Nom :\nDate / heure :\nSignature et cachet :']]
     return pdf_document('Bon de livraison', ['Identification', info, 'Contenu de la livraison', contents,

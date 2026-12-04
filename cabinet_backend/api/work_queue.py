@@ -8,7 +8,7 @@ from rest_framework.exceptions import ValidationError
 
 from .business_views import BusinessPagination
 from .models import Prescription
-from .permissions import LaboratoryResourcePermission, actor_role, can_operate_task
+from .permissions import LaboratoryResourcePermission, actor_roles, can_operate_task
 from .planning import case_risk
 from .planning_models import PlanningSettings, PlanningTask
 from .workflow_spec import describe_current_step
@@ -61,15 +61,18 @@ def primary_action(order, step, task, quote=False):
     return result
 
 
-def queue_row(order, tasks, request, role, selected_role, settings, now):
+def queue_row(order, tasks, request, roles, selected_role, settings, now):
+    roles = (roles,) if isinstance(roles, str) else tuple(roles)
+    role = roles[0] if roles else None
     step = describe_current_step(order)
     if not step or step['kind'] == 'DONE':
         return None
     current = [t for t in tasks if t.workflow_step == order.status]
     task = max(current, key=lambda t: t.generation, default=None)
-    operates = bool(task and can_operate_task(task, request, role))
+    operates = bool(task and can_operate_task(task, request, roles))
     quote = order.delivery_service == 'NEXT_DAY' and order.total_price is None and order.status in QUOTE_STEPS
-    owner = (role == 'MANAGER' or role in step['owner_roles']) and (not selected_role or selected_role in step['owner_roles'])
+    # Step 8.11: a technician owns the step through any of their posts (main or secondary).
+    owner = (role == 'MANAGER' or any(r in step['owner_roles'] for r in roles)) and (not selected_role or selected_role in step['owner_roles'])
     if quote and role in {'MANAGER', 'COMPTABILITE'} and selected_role in {'', 'COMPTABILITE'}:
         owner = True
     elif role == 'COMPTABILITE' or selected_role == 'COMPTABILITE':
@@ -120,7 +123,10 @@ def queue_row(order, tasks, request, role, selected_role, settings, now):
         'primary_action': action,
         'task': {'id': str(task.pk), 'status': task.status, 'resource_phase': task.resource_phase,
                  'planned_start': task.planned_start, 'can_operate': operates,
-                 'can_start_now': role == 'MANAGER'} if task else None,
+                 'can_start_now': role == 'MANAGER',
+                 # Step 8.11: the manager acting on a technician's task is an intervention with a reason.
+                 'intervention': role == 'MANAGER' and bool(task.assigned_employee_id)} if task else None,
+        'acting_role': next((r for r in roles if r in step['owner_roles']), role),
         'deadline_at': risk['deadline'], 'risk': risk['risk'], 'delivery_service': order.delivery_service,
         'is_fast_track': order.is_fast_track, 'is_paused': order.is_paused, 'pause_reason': order.pause_reason,
     }
@@ -129,7 +135,8 @@ def queue_row(order, tasks, request, role, selected_role, settings, now):
 @api_view(['GET'])
 @permission_classes([LaboratoryResourcePermission])
 def work_queue(request):
-    role = actor_role(request)
+    roles = actor_roles(request)
+    role = roles[0] if roles else None
     selected_role = request.query_params.get('role', '') if role == 'MANAGER' else ''
     if selected_role and selected_role not in LAB_ROLES:
         raise ValidationError('Poste de laboratoire invalide.')
@@ -146,7 +153,7 @@ def work_queue(request):
     rows = []
     for order in cases:
         tasks = [t for t in order.queue_tasks if t.production_attempt == order.production_attempt and t.intake_revision == order.intake_revision]
-        row = queue_row(order, tasks, request, role, selected_role, settings, now)
+        row = queue_row(order, tasks, request, roles, selected_role, settings, now)
         if row:
             rows.append(row)
     rows.sort(key=lambda row: ({'LATE': 0, 'AT_RISK': 1, 'ON_TRACK': 2}[row['risk']],

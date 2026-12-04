@@ -1,4 +1,10 @@
 export const queueGroups = [['TODO', 'À faire'], ['WAITING', 'En attente'], ['PAUSED', 'En pause'], ['TEAM', 'Travail de l’équipe']];
+// A projected delay is announced as such until the deadline has actually passed.
+export function riskLabel(risk, deadline, now = Date.now()) {
+  if (risk === 'LATE' && deadline && Date.parse(deadline) > now) return 'Retard prévu';
+  return riskLabels[risk];
+}
+
 export const riskLabels = { LATE: 'En retard', AT_RISK: 'À risque', ON_TRACK: 'Dans les délais' };
 export const roleLabels = { RECEPTION: 'Réception', CAO: 'Conception CAO', FAO: 'Fabrication', QUALITE: 'Qualité', COMPTABILITE: 'Comptabilité' };
 export const serviceLabels = { NEXT_DAY: 'Urgent J+1', EXPRESS: 'Express J+2', STANDARD: 'Standard J+4' };

@@ -114,3 +114,33 @@ GET /api/laboratory-profile/ returns an unsaved empty representation when no pro
 The existing PDF renderer reads the profile for a newly generated document. It escapes text, falls back to Client.name when legal_name is blank, prints the Gestion Labo identity/contact header and repeats only populated ICE/IF/RC/Patente entries in the footer. Delivery slips keep the patient reference, clinic and signed QR. They contain no full patient-name field. PDF author metadata is Gestion Labo.
 
 Existing InvoiceDocument/CreditDocument rows and stored bytes remain append-only. Their task branches return the stored document; neither a profile edit nor a download regenerates it. The regression fixture stores valid legacy Cabinet 2.0 PDFs, changes identity, invokes both generation tasks and downloads both artifacts, then compares every byte and financial/document row. Footer repetition, missing/empty profiles, escaping, role permissions and singleton/ICE database constraints have separate tests. A mutable identity profile is not a revision history of previously issued financial evidence.
+
+## Dashboard time series (Step 8.9)
+
+`GET /api/dashboard/series/?days=7|30|90` (default 30) is read-only, uncached (`Cache-Control: no-store`) and tenant-scoped:
+
+- **Roles:** MANAGER receives every block; COMPTABILITE receives only `monthly_revenue` and `aging`; other roles get 403. Any other period returns 400.
+- **`daily`:** one row per Africa/Casablanca day, aggregated in SQL:
+  - `orders_created`;
+  - `orders_delivered`;
+  - `delivered_on_time`: the delivery is on or before the workflow's confirmed `delivery_date`, otherwise on or before `deadline_at`;
+  - `reworks`: ReworkCase evidence.
+- **`monthly_revenue`:** the last six delivery months.
+  - `billed`: statement lines, base plus express, excluded lines left out;
+  - `invoiced`: FinanceInvoice totals;
+  - `net_invoiced`: invoiced minus credit notes.
+- **`aging`:** reuses the single receivables computation (`not_due`, `0_30`, `31_60`, `61_90`, `90_plus`).
+- **`team_load`:** planned vs. available attended minutes for the next `load_days` (7). It is computed by the same `employee_workload` function as Planning → Charge, and only people with capacity are listed.
+- **`stages`:** the dashboard stage counts.
+
+Day bucketing follows the installed tz database rules for Africa/Casablanca; the tests derive expected days the same way.
+
+
+## Personnel overview (Step 8.10)
+
+`GET /api/personnel/` and `POST /api/personnel/onboard/` are manager-only and read the planner's own tables (`EmployeeProfile`, `EmployeeQualification`, `EmployeeAvailability`) plus `EmployeeCertification` (migration 0028; record only, no file). Weekly load reuses `employee_workload`, so Personnel, Planning → Charge and the dashboard agree. The GET never creates planning settings. Certification renewal alerts (expired or within 30 days) are added to `/api/alerts/` for the manager only. They are warnings: planner eligibility still depends only on `EmployeeQualification.valid_until`.
+
+
+## Stock prices (29 Nov 2026)
+
+The material form no longer asks a unit cost, the monthly loss panel shows quantities only, and there is no incomplete-valuation alert. The database and the loss analytics endpoint are unchanged; case prices and invoices are not affected.

@@ -2,6 +2,7 @@ import re
 import secrets
 import unicodedata
 from functools import wraps
+from django.conf import settings
 from django.core import signing
 from django.contrib.auth.hashers import make_password, check_password
 from django.contrib.auth.password_validation import validate_password
@@ -41,8 +42,8 @@ class AccountSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PlatformAccount
-        fields = ['id', 'name', 'email', 'role', 'workstation_role', 'laboratory', 'laboratory_id', 'laboratory_name', 'is_active', 'password_reset_at', 'created_at']
-        read_only_fields = ['password_reset_at', 'created_at']
+        fields = ['id', 'name', 'email', 'role', 'workstation_role', 'laboratory', 'laboratory_id', 'laboratory_name', 'is_active', 'password_reset_at', 'must_change_password', 'created_at']
+        read_only_fields = ['password_reset_at', 'must_change_password', 'created_at']
 
     def validate(self, attrs):
         name = attrs.get('name', getattr(self.instance, 'name', ''))
@@ -74,24 +75,18 @@ class LabSerializer(serializers.Serializer):
         return value
 
 
-@api_view(['POST'])
-@authentication_classes([])
-@permission_classes([AllowAny])
-@public_schema
-def demo_login(request):
-    name = str(request.data.get('name', '')).strip()[:150]
+FORGOTTEN_SUBJECT = 'Mot de passe oublié'
+
+
+def find_login_account(name, role, laboratory):
+    """Same matching as sign-in (name aliases per laboratory); None when absent or ambiguous."""
     key = login_key(name)
-    role = request.data.get('role')
-    check_login_rate(request, key)
-    if role is not None and role not in {'ADMIN', 'DENTIST', 'LAB', 'COURIER'}:
-        return Response({'detail': 'Sélectionnez un espace valide.'}, status=400)
     candidates = PlatformAccount.objects.select_related('laboratory').filter(is_active=True)
     if role:
         candidates = candidates.filter(role=role)
     if role in {'LAB', 'COURIER'}:
-        laboratory = str(request.data.get('laboratory', ''))
         if not laboratory:
-            return Response({'detail': 'Sélectionnez votre laboratoire.'}, status=400)
+            return None
         candidates = candidates.filter(laboratory__schema_name=laboratory, laboratory__is_active=True).exclude(laboratory__schema_name='public')
         matches = []
         for candidate in candidates:
@@ -105,9 +100,24 @@ def demo_login(request):
                     aliases.add(login_key(candidate.name)[len(prefix_key):])
             if key and key in aliases:
                 matches.append(candidate)
-        account = matches[0] if len(matches) == 1 else None
-    else:
-        account = candidates.filter(login_key=key).first() if key else None
+        return matches[0] if len(matches) == 1 else None
+    return candidates.filter(login_key=key).first() if key else None
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@public_schema
+def demo_login(request):
+    name = str(request.data.get('name', '')).strip()[:150]
+    key = login_key(name)
+    role = request.data.get('role')
+    check_login_rate(request, key)
+    if role is not None and role not in {'ADMIN', 'DENTIST', 'LAB', 'COURIER'}:
+        return Response({'detail': 'Sélectionnez un espace valide.'}, status=400)
+    if role in {'LAB', 'COURIER'} and not str(request.data.get('laboratory', '')):
+        return Response({'detail': 'Sélectionnez votre laboratoire.'}, status=400)
+    account = find_login_account(name, role, str(request.data.get('laboratory', '')))
     password = request.data.get('password', '')
     password = password if isinstance(password, str) and len(password) <= 256 else ''
     valid = check_password(password, account.password_hash if account and account.password_hash else make_password(None))
@@ -139,7 +149,7 @@ def laboratories(request):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             lab = Client.objects.create(schema_name=serializer.validated_data['identifier'], name=serializer.validated_data['name'])
-            Domain.objects.create(domain=f'{lab.schema_name}.localhost', tenant=lab, is_primary=True)
+            Domain.objects.create(domain=f'{lab.schema_name}.{settings.TENANT_DOMAIN_SUFFIX}', tenant=lab, is_primary=True)
             AccessLog.objects.create(account=actor, name=actor.name, event='LAB_CREATED', details=f'{lab.schema_name} : {lab.name}')
         return Response({'id': lab.pk, 'identifier': lab.schema_name, 'name': lab.name}, status=201)
     return Response([{'id': lab.pk, 'identifier': lab.schema_name, 'name': lab.name} for lab in Client.objects.filter(is_active=True).exclude(schema_name='public').order_by('name')])
@@ -173,7 +183,8 @@ def accounts(request, account_id=None):
         temporary_password = secrets.token_urlsafe(16)
         account.password_hash = make_password(temporary_password)
         account.password_reset_at = timezone.now()
-        account.save(update_fields=['password_hash', 'password_reset_at'])
+        account.must_change_password = True
+        account.save(update_fields=['password_hash', 'password_reset_at', 'must_change_password'])
     elif request.method == 'PATCH' and (
         account.is_active != previous_sensitive.get('is_active')
         or account.role != previous_sensitive.get('role')
@@ -189,6 +200,56 @@ def accounts(request, account_id=None):
 
 
 @api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@public_schema
+def password_help(request):
+    """Signed-out "forgotten password": a request for the administrator. Same answer whether or not the account exists."""
+    name = str(request.data.get('name', '')).strip()[:150]
+    role = request.data.get('role')
+    check_login_rate(request, 'help:' + login_key(name))
+    answer = Response({'detail': 'Demande transmise. Si ce compte existe, l’administrateur vous communiquera un mot de passe temporaire.'})
+    if role not in {'ADMIN', 'DENTIST', 'LAB', 'COURIER'}:
+        return answer
+    account = find_login_account(name, role, str(request.data.get('laboratory', '')))
+    if account and not SupportTicket.objects.filter(account=account, subject=FORGOTTEN_SUBJECT).exclude(status='RESOLVED').exists():
+        lab = f' ({account.laboratory.name})' if account.laboratory_id else ''
+        SupportTicket.objects.create(account=account, subject=FORGOTTEN_SUBJECT,
+            message=f'{account.name}{lab} a oublié son mot de passe. Réinitialisez-le dans « Comptes et affectations » puis communiquez le mot de passe temporaire en personne.')
+        AccessLog.objects.create(account=account, name=account.name, event='PASSWORD_HELP', details='Demande de réinitialisation')
+    return answer
+
+
+@api_view(['POST'])
+@public_schema
+def change_own_password(request):
+    """Any signed-in account changes its own password; other sessions are signed out."""
+    from django.contrib.auth.password_validation import validate_password
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    account = current_account(request)
+    current = request.data.get('current_password', '')
+    new = request.data.get('new_password', '')
+    if not isinstance(current, str) or not isinstance(new, str) or len(current) > 256 or len(new) > 256:
+        return Response({'detail': 'Mot de passe invalide.'}, status=400)
+    if not check_password(current, account.password_hash or make_password(None)):
+        AccessLog.objects.create(account=account, name=account.name, event='PASSWORD_CHANGE', success=False, details='Mot de passe actuel incorrect')
+        return Response({'detail': 'Le mot de passe actuel est incorrect.'}, status=400)
+    if new == current:
+        return Response({'detail': 'Choisissez un mot de passe différent de l’actuel.'}, status=400)
+    try:
+        validate_password(new)
+    except DjangoValidationError as exc:
+        return Response({'detail': ' '.join(exc.messages)}, status=400)
+    account.password_hash = make_password(new)
+    account.password_reset_at = timezone.now()
+    account.must_change_password = False
+    account.save(update_fields=['password_hash', 'password_reset_at', 'must_change_password'])
+    account.sessions.filter(revoked_at__isnull=True).exclude(pk=getattr(request.auth, 'pk', None)).update(revoked_at=timezone.now())
+    AccessLog.objects.create(account=account, name=account.name, event='PASSWORD_CHANGE', details='Mot de passe modifié par son titulaire')
+    return Response({'detail': 'Mot de passe modifié. Vos autres sessions ont été déconnectées.'})
+
+
+@api_view(['POST'])
 @public_schema
 def reset_password(request, account_id):
     actor = current_account(request, admin=True)
@@ -198,8 +259,10 @@ def reset_password(request, account_id):
     password = secrets.token_urlsafe(12)
     account.password_hash = make_password(password)
     account.password_reset_at = timezone.now()
-    account.save(update_fields=['password_hash', 'password_reset_at'])
+    account.must_change_password = True
+    account.save(update_fields=['password_hash', 'password_reset_at', 'must_change_password'])
     account.sessions.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
+    SupportTicket.objects.filter(account=account, subject=FORGOTTEN_SUBJECT).exclude(status='RESOLVED').update(status='RESOLVED')
     AccessLog.objects.create(account=actor, name=actor.name, event='PASSWORD_RESET', details=f'Compte : {account.name}')
     data = {'temporary_password': password, 'detail': 'Mot de passe réinitialisé. Anciennes sessions révoquées.'}
     if account.pk == actor.pk:
@@ -331,8 +394,9 @@ def dentist_orders(request):
 @api_view(['GET'])
 @public_schema
 def pricing_catalog(request):
-    from api.pricing import BASE_PRICES, EXPRESS_RATE
+    from api.pricing import BASE_PRICES, EXPRESS_RATE, IMPLANT_SUPPLEMENT
     return Response({'materials': {name: str(price) for name, price in BASE_PRICES.items()},
+                     'implant_supplement': str(IMPLANT_SUPPLEMENT),
                      'express_rate': str(EXPRESS_RATE), 'next_day': 'MANUAL_QUOTE', 'currency': 'MAD'})
 
 

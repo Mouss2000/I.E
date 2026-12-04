@@ -23,6 +23,8 @@ export default function DemoLogin({ setUser }) {
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [forgot, setForgot] = useState(false); // "Mot de passe oublié ?" sends a request to the administrator
+  const [helpSent, setHelpSent] = useState('');
   const { setTenant, clearTenant } = useTenant();
   const needsLab = portal === 'LAB' || portal === 'COURIER';
 
@@ -36,16 +38,26 @@ export default function DemoLogin({ setUser }) {
     return () => controller.abort();
   }, [retry]);
 
+  async function requestHelp(event) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      const { data } = await platform.post('password-help/', { name: name.trim(), role: portal, ...(needsLab ? { laboratory } : {}) });
+      setHelpSent(data.detail);
+    } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
+  }
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
+    if (forgot) return requestHelp(event);
     setBusy(true); setError('');
     try {
       let user;
       {
         const { data } = await platform.post('login/', { name: name.trim(), password, role: portal, ...(needsLab ? { laboratory } : {}) });
         const role = { ADMIN: 'Administrateur', DENTIST: 'Cabinet Dentaire', LAB: 'Laboratoire', COURIER: 'Coursier' }[data.account.role];
-        user = { id: data.account.id, name: data.account.name, role, email: data.account.email, workstation_role: data.account.workstation_role };
+        user = { id: data.account.id, name: data.account.name, role, email: data.account.email, workstation_role: data.account.workstation_role, must_change_password: Boolean(data.account.must_change_password) };
         if (data.account.laboratory_id) setTenant(data.account.laboratory_id, data.account.laboratory_name);
         else clearTenant();
         sessionStorage.setItem('demo_token', data.token);
@@ -65,11 +77,14 @@ export default function DemoLogin({ setUser }) {
         {labError ? <p role="alert" className="mt-2 text-xs text-red-700">{labError} <button type="button" onClick={() => { setLoadingLabs(true); setLabError(''); setRetry(value => value + 1); }} className="underline">Réessayer</button></p> : !loadingLabs && !laboratories.length && <p role="status" className="mt-2 text-xs text-amber-700">Aucun laboratoire disponible. Contactez l’administration.</p>}
       </div>}
       <label htmlFor="login-name" className="block text-sm text-slate-600">{portal === 'COURIER' ? 'Nom du coursier' : 'Votre identification'}<input id="login-name" autoComplete="username" required maxLength={150} pattern=".*\S.*" value={name} onChange={event => setName(event.target.value)} placeholder="Identifiant de votre compte" className={inputClass} />{portal === 'LAB' && <span className="mt-2 block text-xs text-slate-500">Sélectionnez votre laboratoire et utilisez l’identifiant de votre compte.</span>}</label>
-      <label htmlFor="login-password" className="block text-sm text-slate-600">Mot de passe<input id="login-password" type="password" autoComplete="current-password" required maxLength={256} value={password} onChange={event => setPassword(event.target.value)} className={inputClass} /></label>
+      {!forgot && <label htmlFor="login-password" className="block text-sm text-slate-600">Mot de passe<input id="login-password" type="password" autoComplete="current-password" required maxLength={256} value={password} onChange={event => setPassword(event.target.value)} className={inputClass} /></label>}
     </fieldset>
+    {forgot && (helpSent ? <p role="status" className="rounded-xl border border-teal-200 bg-teal-50 p-3 text-sm text-teal-900">{helpSent}</p>
+      : <p className="text-xs text-slate-500">Indiquez votre espace et votre identification : l’administrateur recevra votre demande et vous remettra un mot de passe temporaire, à changer à la connexion.</p>)}
     <Feedback error={error || labError} />
-    <button disabled={busy || (needsLab && (loadingLabs || Boolean(labError) || !laboratory))} className="flex w-full items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 py-3 font-medium hover:bg-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-50">{busy ? 'Connexion…' : 'Accéder à mon espace'}<ArrowRight aria-hidden="true" className="h-4 w-4" /></button></form>
-    <p className="mt-6 text-xs leading-relaxed text-slate-500">Accès personnel sécurisé. Pour obtenir un compte ou réinitialiser votre mot de passe, contactez l’administration.</p>
+    <button disabled={busy || (forgot && Boolean(helpSent)) || (needsLab && (loadingLabs || Boolean(labError) || !laboratory))} className="flex w-full items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 py-3 font-medium hover:bg-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-50">{forgot ? (busy ? 'Envoi…' : helpSent ? 'Demande envoyée' : 'Envoyer la demande à l’administrateur') : busy ? 'Connexion…' : 'Accéder à mon espace'}<ArrowRight aria-hidden="true" className="h-4 w-4" /></button></form>
+    <p className="mt-4 text-center text-sm"><button type="button" onClick={() => { setForgot(value => !value); setHelpSent(''); setError(''); }} className="text-teal-800 underline underline-offset-2">{forgot ? '← Retour à la connexion' : 'Mot de passe oublié ?'}</button></p>
+    <p className="mt-4 text-xs leading-relaxed text-slate-500">Accès personnel sécurisé. Pour obtenir un compte, contactez l’administration.</p>
     <p className="mt-4 text-center text-xs font-medium text-teal-800">{productVersion}</p>
   </section></div>;
 }

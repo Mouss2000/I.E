@@ -149,6 +149,16 @@ class LaboratoryProfileTests(WorkflowFixtures, TenantTestCase):
                          'Livraison prévue','Expédié le','Aucun lot lié','Scanner ce QR pour confirmer la remise.',
                          'Remis par (coursier)','Reçu par (cabinet)','Signature :']:
             self.assertIn(expected,text)
+        # Technician interview: the material's supplier batch number is traced on the delivery note.
+        from .models import Inventory
+        disc=Inventory.objects.create(material_name='Disque zircone',unit='DISQUE',alert_threshold=1)
+        created=self.client.post('/api/production-lots/',{'code':'LOT-SLIP','inventory_item':disc.pk,
+            'supplier_lot':'ZR-2026-0417','prescriptions':[str(order.pk)]},format='json')
+        self.assertEqual(created.status_code,201,created.data)
+        self.assertEqual(created.data['supplier_lot'],'ZR-2026-0417')
+        with patch('reportlab.rl_config.pageCompression',0):text=pdf_text(delivery_slip(order))
+        for expected in ['N° lot fournisseur','LOT-SLIP','Disque zircone','ZR-2026-0417']:
+            self.assertIn(expected,text)
 
     def test_missing_or_empty_profile_falls_back_without_creating_rows(self):
         pdf=self.pdf_bytes()
@@ -191,3 +201,66 @@ class LaboratoryProfileTests(WorkflowFixtures, TenantTestCase):
         self.assertEqual(b''.join(self.client.get(f'/api/billing/invoices/{invoice.pk}/pdf/').streaming_content),old_invoice)
         self.assertEqual(b''.join(self.client.get(f'/api/billing/credit-notes/{credit.pk}/pdf/').streaming_content),old_credit)
         self.assertEqual([list(model.objects.values()) for model in [FinanceInvoice,InvoiceDocument,CreditNote,CreditDocument]],before)
+
+    def stamp_file(self,fmt='PNG',name='cachet.png'):
+        from PIL import Image
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        output=io.BytesIO()
+        Image.new('RGB',(300,180),(20,60,160)).save(output,format=fmt)
+        return SimpleUploadedFile(name,output.getvalue(),content_type='image/'+fmt.lower())
+
+    def test_manager_uploads_replaces_and_removes_the_stamp_printed_on_new_documents(self):
+        stamp_url=self.url+'stamp/'
+        self.assertEqual(self.client.get(stamp_url).status_code,404)
+        self.assertFalse(self.client.get(self.url).json()['has_stamp'])
+        plain=self.pdf_bytes()
+        self.assertNotIn('Cachet et signature du laboratoire',pdf_text(plain))
+        response=self.client.put(stamp_url,{'file':self.stamp_file('JPEG','cachet.jpg')},format='multipart')
+        self.assertEqual(response.status_code,200,response.data)
+        self.assertTrue(response.data['has_stamp'])
+        first=LaboratoryProfile.objects.get().stamp_storage_name
+        self.assertTrue(first.startswith(self.tenant.schema_name+'/laboratory/'))
+        image=self.client.get(stamp_url)
+        self.assertEqual((image.status_code,image['Content-Type'],image['Cache-Control']),(200,'image/png','no-store'))
+        self.assertTrue(image.content.startswith(b'\x89PNG'))
+        stamped=self.pdf_bytes()
+        self.assertIn('Cachet et signature du laboratoire',pdf_text(stamped))
+        self.assertGreater(stamped.count(b'/Subtype /Image'),plain.count(b'/Subtype /Image'))
+        # Replacing keeps one file; the previous one is deleted after commit.
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.put(stamp_url,{'file':self.stamp_file()},format='multipart').status_code,200)
+        from .documents import storage
+        self.assertFalse(storage().exists(first))
+        second=LaboratoryProfile.objects.get().stamp_storage_name
+        with self.captureOnCommitCallbacks(execute=True):
+            response=self.client.delete(stamp_url)
+        self.assertEqual(response.status_code,200)
+        self.assertFalse(response.data['has_stamp'])
+        self.assertFalse(storage().exists(second))
+        self.assertNotIn('Cachet et signature du laboratoire',pdf_text(self.pdf_bytes()))
+        # Saving the identity form never clears or forges the stamp.
+        self.client.put(stamp_url,{'file':self.stamp_file()},format='multipart')
+        self.assertTrue(self.client.put(self.url,{**self.data,'has_stamp':False},format='json').data['has_stamp'])
+
+    def test_stamp_rejects_non_images_and_non_managers(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        stamp_url=self.url+'stamp/'
+        for upload in [SimpleUploadedFile('cachet.png',b'not an image'),SimpleUploadedFile('cachet.gif',b'GIF89a'+b'0'*50),
+                       SimpleUploadedFile('cachet.png',b'\x89PNG'+b'0'*(2*1024*1024))]:
+            response=self.client.put(stamp_url,{'file':upload},format='multipart')
+            self.assertEqual(response.status_code,400)
+            self.assertIn('file',response.data)
+        self.assertEqual(self.client.put(stamp_url,{},format='multipart').status_code,400)
+        self.assertEqual(LaboratoryProfile.objects.count(),0)
+        self.assertEqual(self.client.delete(stamp_url).status_code,200)
+        self.assertEqual(LaboratoryProfile.objects.count(),0)
+        self.client.put(stamp_url,{'file':self.stamp_file()},format='multipart')
+        for role in ['COMPTABILITE','RECEPTION']:
+            with schema_context('public'):
+                account=PlatformAccount.objects.create(name='Stamp '+role,login_key='stamp-'+role.lower(),
+                    role='LAB',workstation_role=role,laboratory=self.tenant)
+            self.client.force_authenticate(account)
+            self.assertEqual(self.client.get(stamp_url).status_code,200 if role=='COMPTABILITE' else 403)
+            self.assertEqual(self.client.put(stamp_url,{'file':self.stamp_file()},format='multipart').status_code,403)
+            self.assertEqual(self.client.delete(stamp_url).status_code,403)
+        self.assertTrue(LaboratoryProfile.objects.get().stamp_storage_name)

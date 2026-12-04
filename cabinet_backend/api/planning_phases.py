@@ -3,6 +3,7 @@
 Durations are planning estimates, never device events or clinical approvals.
 Database exclusion functions in migration 0025 mirror these booking intervals.
 """
+from bisect import bisect_right
 from datetime import datetime, timedelta, timezone as utc
 
 from django.core.exceptions import ValidationError
@@ -28,8 +29,68 @@ def attended_intervals(task, start=None, end=None):
     return []
 
 
+class BookingIndex(list):
+    """The booking tuples (employee, machine, slot, start, end, task) plus per-resource indexes.
+
+    It is still a list of the same tuples, so every existing check reads it unchanged. The
+    planner's hot paths ask `busy()` for one technician or one machine slot instead of
+    scanning and sorting every booking of the laboratory for each candidate window
+    (load test, 4 Dec 2026: that scan made one replan grow ~3.5x when tasks doubled).
+    Each resource keeps its intervals sorted by (start, end) with a running maximum of the
+    ends, so a binary search skips every interval that ends before the searched instant.
+    """
+
+    def __init__(self, rows=()):
+        super().__init__()
+        self._resources = {}
+        self._load = {}
+        self.windows = {}
+        self.extend(rows)
+
+    def append(self, row):
+        super().append(row)
+        employee, machine, slot, start, end, pk = row
+        if employee is not None:
+            self._insert(('E', employee), start, end, pk)
+            self._load[employee] = self._load.get(employee, 0) + (end - start).total_seconds() / 60
+        if machine is not None:
+            self._insert(('M', machine, slot), start, end, pk)
+
+    def extend(self, rows):
+        for row in rows:
+            self.append(row)
+
+    def __iadd__(self, rows):
+        self.extend(rows)
+        return self
+
+    def _insert(self, key, start, end, pk):
+        keys, pks, running = self._resources.setdefault(key, ([], [], []))
+        i = bisect_right(keys, (start, end))
+        keys.insert(i, (start, end))
+        pks.insert(i, pk)
+        running.insert(i, end if i == 0 else max(running[i - 1], end))
+        k = i + 1
+        while k < len(running) and running[k] < running[k - 1]:
+            running[k] = running[k - 1]
+            k += 1
+
+    def busy(self, key, after):
+        """(start, end, task) of one resource, sorted, skipping intervals that end at or before `after`."""
+        keys, pks, running = self._resources.get(key, ((), (), ()))
+        for i in range(bisect_right(running, after), len(keys)):
+            yield keys[i][0], keys[i][1], pks[i]
+
+    def load(self, employee):
+        return self._load.get(employee, 0)
+
+
+def booking_index(bookings):
+    return bookings if isinstance(bookings, BookingIndex) else BookingIndex(bookings)
+
+
 def phase_bookings(tasks, now):
-    result = []
+    result = BookingIndex()
     for task in tasks:
         if not task.planned_start or not task.planned_end:
             continue
@@ -51,7 +112,8 @@ def phase_bookings(tasks, now):
 
 def equipment_slot(employee, task, machine, slot, earliest, settings, bookings):
     """Find attended windows around a continuous unattended machine interval."""
-    from .planning import TZ, employee_windows, overlap, qualified
+    from .planning import TZ, cached_windows, overlap, qualified
+    bookings = booking_index(bookings)
     setup = timedelta(minutes=task.setup_minutes)
     unload = timedelta(minutes=task.unload_minutes)
     cycle = timedelta(minutes=task.estimated_duration_minutes-task.setup_minutes-task.unload_minutes)
@@ -62,10 +124,11 @@ def equipment_slot(employee, task, machine, slot, earliest, settings, bookings):
     windows = []
     day = first_day
     while day < horizon:
-        windows.extend(employee_windows(employee, day, settings))
+        windows.extend(cached_windows(employee, day, settings, bookings))
         day += timedelta(days=1)
-    employee_busy = sorted((a,b) for emp,_,_,a,b,pk in bookings if emp == employee.pk and pk != task.pk)
-    machine_busy = [(a,b) for _,mid,s,a,b,pk in bookings if mid == machine.pk and s == slot and pk != task.pk]
+    # Every searched instant is >= earliest, so intervals ending before it never matter.
+    employee_busy = [(a,b) for a,b,pk in bookings.busy(('E', employee.pk), earliest) if pk != task.pk]
+    machine_busy = [(a,b) for a,b,pk in bookings.busy(('M', machine.pk, slot), earliest) if pk != task.pk]
 
     def attended(ready, duration):
         for a,b in windows:

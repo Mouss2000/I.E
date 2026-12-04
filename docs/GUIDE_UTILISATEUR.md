@@ -6,12 +6,28 @@ Un message en haut de l’écran confirme chaque opération ou explique son éch
 
 ## Responsable du laboratoire
 
+- **Tableau de bord** : cartes d’indicateurs et graphiques interactifs (survol = détail, « Voir les données » = tableau). Un clic sur une étape ouvre les commandes filtrées ; sur une personne, son planning ; sur un mois ou les impayés, la facturation.
 - Ouvrir **À faire** pour agir (page d’accueil ; les alertes du laboratoire y figurent en haut), **Commandes** pour retrouver un dossier ou **Tableau de bord** pour superviser.
 - Filtrer la file par poste et ouvrir le dossier concerné : la zone **Votre action** présente l’étape actuelle.
 - Dans **Planning**, consulter les affectations, les disponibilités et les réservations ; documenter toute intervention anticipée.
-- Dans **Configuration**, gérer les cabinets, l’équipe et l’identité du laboratoire qui figurera sur les nouveaux documents.
+- Dans **Personnel** (responsable seulement), voir qui est en poste, absent ou indisponible, les contrats, l’ancienneté, les compétences et la charge de la semaine. Le filtre « Qui peut faire cette tâche ? » liste les personnes qui ont la compétence valide. **Nouveau collaborateur** ajoute une personne en une étape (identité, contrat, horaires, compétences, diplômes) ; elle apparaît aussitôt dans le planning. Les diplômes et certifications sont des fiches sans document joint ; une certification expirée affiche un avertissement mais ne bloque pas le planning.
+- Dans **Personnel**, une fiche permet aussi d’ajouter des **postes secondaires** (par exemple CAO + FAO), de **déclarer une absence** et de **réaffecter** en un clic les tâches d’une personne absente au remplaçant proposé par le planning. Si vous démarrez vous-même la tâche d’un technicien, le motif de l’intervention est demandé et enregistré.
+- Dans **Configuration**, gérer les machines, le stock, les cabinets et l’identité du laboratoire (l’équipe se gère uniquement dans **Personnel**) qui figurera sur les nouveaux documents.
 - Dans **Facturation**, consulter les relevés, factures, encaissements et retards ; la clôture produit une facture définitive.
 - Les validations cliniques restent des décisions explicites ; une machine terminée ne vaut pas contrôle conforme.
+
+## Alertes, stocks et comptes
+
+- Chaque alerte n’apparaît qu’aux postes qui peuvent agir : stock et péremption (responsable, FAO, réception), maintenance (responsable, FAO), contrats, qualifications et certifications (responsable seulement).
+- **Stocks et lots → Matériaux → Réapprovisionner** ouvre le mouvement déjà prérempli. Le **seuil** est la quantité minimale : à ce niveau ou en dessous, la matière est en « Stock faible ». Aucun prix n’est demandé pour les stocks.
+- **Personnel → fiche → Compte de connexion** relie un compte créé par l’administrateur à un collaborateur.
+- Après une absence ou un changement d’équipe, la fiche affiche « Replanification en cours » puis la liste à jour.
+- Dans le planning, une échéance non encore dépassée mais intenable est annoncée « Retard prévu ».
+
+## Techniciens (Réception, CAO, FAO, Qualité)
+
+- L’espace est réduit à **À faire**, **Mon planning** (vos tâches des 7 prochains jours) et **Commandes** ; Stocks et lots reste disponible pour la FAO et la réception.
+- Si le responsable vous a donné un poste secondaire, les tâches de ce poste apparaissent aussi dans votre « À faire ».
 
 ## Réception et préparation des modèles
 
@@ -52,6 +68,7 @@ Un message en haut de l’écran confirme chaque opération ou explique son éch
 
 ## Comptabilité
 
+- En haut de **Facturation** : indicateurs (livré, facturé, encaissé, reste à encaisser, plus de 60 jours), chiffre d’affaires par mois (un clic choisit le mois des commandes livrées) et impayés par ancienneté (un clic ouvre le détail par cabinet).
 - Arriver dans **Facturation** : **Commandes livrées** du mois en cours (travail, service, montant, statut, total) ; cliquer une référence ouvre le dossier.
 - Le relevé du mois est présélectionné ; **Ajuster** ouvre la contestation ou l’exclusion d’une ligne.
 - Vérifier les lignes et leurs éventuelles contestations avant toute clôture définitive.

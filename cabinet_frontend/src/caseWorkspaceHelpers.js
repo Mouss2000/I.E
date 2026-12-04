@@ -38,7 +38,9 @@ export function assignmentPending(task, tasks = []) {
   return done && (!task.blocking_reason || transientReasons.includes(task.blocking_reason));
 }
 export function ownsStep(order, role) {
-  return role === 'MANAGER' || Boolean(order.current_step?.owner_roles?.includes(role));
+  // Step 8.11: the server lists the viewer's posts (main + secondary) on each case.
+  const owners = order.current_step?.owner_roles || [];
+  return role === 'MANAGER' || owners.includes(role) || (order.viewer_roles || []).some(r => owners.includes(r));
 }
 const custodyTexts = {
   ATTENTE_RAMASSAGE: 'En attente du coursier pour la collecte au cabinet.',

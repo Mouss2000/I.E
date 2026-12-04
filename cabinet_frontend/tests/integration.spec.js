@@ -189,7 +189,7 @@ test('digital prescription resumes an upload failure without creating a second c
   await page.getByLabel('Cabinet et adresse de collecte').selectOption('1');
   await page.getByLabel('Référence patient anonyme').fill('PAT-NEW');
   await page.getByRole('button', { name: 'Dent 11', exact: true }).click();
-  await page.getByLabel('Fonction', { exact: true }).selectOption('Couronne'); await page.getByLabel('Forme', { exact: true }).selectOption('Anatomique');
+  await page.getByLabel('Type de travail', { exact: true }).selectOption('Couronne'); await page.getByLabel('Forme', { exact: true }).selectOption('Anatomique');
   await page.getByLabel('Teinte', { exact: true }).selectOption('A1');
   await page.getByLabel('Matériau', { exact: true }).selectOption('Zircone');
   await page.getByLabel('Empreinte', { exact: true }).selectOption('NUMERIQUE');
@@ -273,6 +273,110 @@ test('acceptance is one idempotent command and sends no PATCH', async ({ page })
   expect(calls[0].headers()['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/);
   expect(patches).toEqual([]);
   await expect(dialog.getByRole('button', { name: /Analyse validée/ })).toBeVisible();
+});
+
+// ---------------- Step 5: WhatsApp ready-written messages ----------------
+for (const [status, label, words] of [
+  ['EN_ROUTE_CABINET', 'Prévenir le dentiste : travail en route sur WhatsApp', 'est en route'],
+  ['VALIDATION_CAO', 'Demander la validation du design sur WhatsApp', 'attend votre validation'],
+]) {
+  test(`${status} offers a ready-written WhatsApp message to the practice`, async ({ page }) => {
+    await session(page, 'Laboratoire'); const order = caseOrder({ status, clinic_phone: '06 12 34 56 78' });
+    await mocks(page, path => path === '/api/prescriptions/' ? { results: [order], next: null } : undefined);
+    await page.goto('/static/'); await page.getByRole('button', { name: 'Commandes', exact: true }).first().click();
+    const dialog = await openClinical(page); const link = dialog.getByRole('link', { name: label });
+    await expect(link).toBeVisible();
+    const href = await link.getAttribute('href');
+    expect(href.startsWith('https://wa.me/212612345678?text=')).toBe(true);
+    expect(decodeURIComponent(href.split('?text=')[1])).toContain(words);
+    await expect(link).toHaveAttribute('target', '_blank');
+  });
+}
+test('WhatsApp message explains a missing practice number instead of a broken link', async ({ page }) => {
+  await session(page, 'Laboratoire'); const order = caseOrder({ status: 'EN_ROUTE_CABINET', clinic_phone: '' });
+  await mocks(page, path => path === '/api/prescriptions/' ? { results: [order], next: null } : undefined);
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Commandes', exact: true }).first().click();
+  const dialog = await openClinical(page);
+  await expect(dialog.getByText(/WhatsApp : aucun numéro valide/)).toBeVisible();
+  await expect(dialog.getByRole('link', { name: /sur WhatsApp/ })).toHaveCount(0);
+});
+
+test('overdue practices get a WhatsApp reminder, practices without debt do not', async ({ page }) => {
+  await session(page);
+  await mocks(page, path => {
+    if (path === '/api/partner-clinics/') return [{ id: 1, name: 'Cabinet Rif', contact_phone: '0612345678', payment_terms_days: 5 }, { id: 2, name: 'Cabinet Atlas', contact_phone: '0612000000', payment_terms_days: 5 }];
+    if (path === '/api/billing/invoices/') return { results: [], next: null };
+    if (path === '/api/billing/payments/') return { results: [], next: null };
+    if (path === '/api/billing/receivables/') return [
+      { clinic: 1, terms_days: 5, total_due: '1200.00', not_due: '0', buckets: { '0_30': '1200.00', '31_60': '0', '61_90': '0', '90_plus': '0' }, overpaid_amount: '0', oldest_overdue_days: 12 },
+      { clinic: 2, terms_days: 5, total_due: '300.00', not_due: '300.00', buckets: { '0_30': '0', '31_60': '0', '61_90': '0', '90_plus': '0' }, overpaid_amount: '0', oldest_overdue_days: 0 },
+    ];
+  });
+  await page.goto('/static/'); await page.locator('button.sidebar-link[aria-label="Facturation"]').click();
+  const link = page.getByRole('link', { name: 'Relancer Cabinet Rif sur WhatsApp' });
+  await expect(link).toBeVisible();
+  const text = decodeURIComponent((await link.getAttribute('href')).split('?text=')[1]);
+  expect((await link.getAttribute('href')).startsWith('https://wa.me/212612345678?text=')).toBe(true);
+  expect(text).toContain('Cabinet Rif, échue depuis 12 jours');
+  await expect(page.getByRole('link', { name: 'Relancer Cabinet Atlas sur WhatsApp' })).toHaveCount(0);
+});
+
+test('accounting downloads the Excel workbook, all months or one month', async ({ page }) => {
+  await session(page, 'Laboratoire', 'COMPTABILITE'); const asked = [];
+  const errors = await mocks(page, path => {
+    if (['/api/billing/invoices/', '/api/billing/payments/'].includes(path)) return { results: [], next: null };
+  });
+  await page.route('**/api/exports/excel/**', async route => {
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    asked.push(new URL(route.request().url()).search);
+    return route.fulfill({ status: 200, headers, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: Buffer.from('PK') });
+  });
+  await page.goto('/static/'); await page.locator('button.sidebar-link[aria-label="Facturation"]').click();
+  const panel = page.getByRole('heading', { name: 'Export Excel' }).locator('..');
+  let download = page.waitForEvent('download');
+  await panel.getByRole('button', { name: 'Télécharger le fichier Excel' }).click();
+  expect((await download).suggestedFilename()).toMatch(/^gestion-labo-\d{4}-\d{2}-\d{2}\.xlsx$/);
+  await panel.getByLabel('Mois (facultatif)').fill('2026-11');
+  download = page.waitForEvent('download');
+  await panel.getByRole('button', { name: 'Télécharger le fichier Excel' }).click();
+  expect((await download).suggestedFilename()).toBe('gestion-labo-2026-11.xlsx');
+  expect(asked).toEqual(['', '?month=2026-11']);
+  expect(errors).toEqual([]);
+});
+
+test('practice phone is optional: filled for WhatsApp, then cleared', async ({ page }) => {
+  await session(page); const patches = [];
+  let clinic = { id: 1, name: 'Cabinet Rif', pickup_address: '1 rue test', contact_phone: '', contact_email: '', platform_dentist: 7, linked_dentist: null, payment_terms_days: 30 };
+  const overdue = [{ clinic: 1, terms_days: 30, total_due: '1200.00', not_due: '0', buckets: { '0_30': '1200.00', '31_60': '0', '61_90': '0', '90_plus': '0' }, overpaid_amount: '0', oldest_overdue_days: 12 }];
+  const errors = await mocks(page, (path, req) => {
+    if (path === '/api/partner-clinics/1/' && req.method() === 'PATCH') { const body = req.postDataJSON(); patches.push(body.contact_phone); clinic = { ...clinic, ...body }; return clinic; }
+    if (path === '/api/partner-clinics/') return [clinic];
+    if (['/api/billing/invoices/', '/api/billing/payments/'].includes(path)) return { results: [], next: null };
+    if (path === '/api/billing/receivables/') return overdue;
+  });
+  async function editPhone(value) {
+    await page.getByRole('button', { name: 'Configuration', exact: true }).click();
+    await page.getByRole('tab', { name: 'Cabinets', exact: true }).click();
+    await page.getByRole('button', { name: 'Modifier Cabinet Rif' }).click();
+    const phone = page.getByLabel('Téléphone', { exact: true });
+    await expect(phone).not.toHaveAttribute('required', '');
+    await phone.fill(value);
+    await page.getByRole('button', { name: /Enregistrer/ }).last().click();
+    await expect(page.getByRole('button', { name: 'Fermer la notification', exact: true }).locator('..')).toContainText('enregistrée.');
+  }
+  await page.goto('/static/');
+  await page.locator('button.sidebar-link[aria-label="Facturation"]').click();
+  await expect(page.getByRole('link', { name: 'Relancer Cabinet Rif sur WhatsApp' })).toHaveCount(0);
+  await editPhone(' 06 12 34 56 78 ');
+  await page.locator('button.sidebar-link[aria-label="Facturation"]').click();
+  await expect(page.getByRole('link', { name: 'Relancer Cabinet Rif sur WhatsApp' })).toHaveAttribute('href', /^https:\/\/wa\.me\/212612345678\?text=/);
+  await editPhone('');
+  await page.locator('button.sidebar-link[aria-label="Facturation"]').click();
+  await expect(page.getByText('Impayés', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Relancer Cabinet Rif sur WhatsApp' })).toHaveCount(0);
+  expect(patches).toEqual(['06 12 34 56 78', '']);
+  expect(errors).toEqual([]);
 });
 
 for (const status of ['ANALYSE_DEMANDE', 'A_CONFIRMER']) {
@@ -475,7 +579,7 @@ test('dentist approves a pending design and reports a linked zero-loss remake', 
   await expect(page.getByText('Version 1 · Approuvé')).toBeVisible();
   expect(commands[0]).toEqual({ action: 'design-decision', data: { review: 'review-1', decision: 'APPROVED', notes: '' } });
   await openProblems(page);
-  await page.getByLabel('Étape de reprise').selectOption('SALLE_CAO'); await page.getByLabel('Cause', { exact: true }).fill('Ajustage'); await page.getByLabel('Action corrective').fill('Reconcevoir');
+  await page.getByLabel('Étape de reprise').selectOption('SALLE_CAO'); await page.getByLabel('Cause', { exact: true }).selectOption('Mauvaise adaptation'); await page.getByLabel('Action corrective').fill('Reconcevoir');
   await page.getByRole('button', { name: 'Enregistrer la reprise documentée' }).click();
   await expect.poll(() => commands.length).toBe(2); expect(commands[1].action).toBe('rework'); expect(commands[1].data.losses).toEqual([]); expect(errors).toEqual([]);
 });
@@ -510,7 +614,7 @@ test('measured rework references original consumption rather than a stock deduct
   });
   await page.goto('/static/'); await page.getByRole('button', { name: 'Commandes', exact: true }).first().click(); await page.getByRole('button', { name: 'Ouvrir le dossier PAT-TEST' }).click(); await openClinical(page);
   await openProblems(page);
-  await page.getByLabel('Étape de reprise').selectOption('FINITION'); await page.getByLabel('Cause', { exact: true }).fill('Contact'); await page.getByLabel('Action corrective').fill('Corriger'); await page.getByLabel('Perte sur Zircone').fill('0.25'); await page.getByRole('button', { name: 'Enregistrer la reprise documentée' }).click();
+  await page.getByLabel('Étape de reprise').selectOption('FINITION'); await page.getByLabel('Cause', { exact: true }).selectOption('__other__'); await page.getByLabel('Cause (autre)').fill('Contact'); await page.getByLabel('Action corrective').fill('Corriger'); await page.getByLabel('Perte sur Zircone').fill('0.25'); await page.getByRole('button', { name: 'Enregistrer la reprise documentée' }).click();
   await expect.poll(() => command).toBeTruthy(); expect(command.action).toBe('rework'); expect(command.data.losses).toEqual([{ usage_id: 'usage-1', quantity: '0.25' }]);
 });
 
@@ -561,11 +665,11 @@ test('dentist prescription selects teeth on the chart by click and keyboard', as
   await page.getByRole('button', { name: 'Dent 36', exact: true }).click();
   await expect(groups).toHaveText(['Dent 11', 'Dent 21']);
   const first = page.getByRole('group', { name: 'Dent 11' }); const second = page.getByRole('group', { name: 'Dent 21' });
-  await first.getByLabel('Fonction', { exact: true }).selectOption('Couronne'); await first.getByLabel('Forme', { exact: true }).selectOption('Anatomique');
+  await first.getByLabel('Type de travail', { exact: true }).selectOption('Couronne'); await first.getByLabel('Forme', { exact: true }).selectOption('Anatomique');
   await first.getByLabel('Teinte', { exact: true }).selectOption('A2'); await first.getByLabel('Matériau', { exact: true }).selectOption('E-Max');
-  await expect(second.getByLabel('Fonction', { exact: true })).toHaveValue('');
+  await expect(second.getByLabel('Type de travail', { exact: true })).toHaveValue('');
   await first.getByRole('button', { name: 'Appliquer à toutes les dents', exact: true }).click();
-  await expect(second.getByLabel('Fonction', { exact: true })).toHaveValue('Couronne');
+  await expect(second.getByLabel('Type de travail', { exact: true })).toHaveValue('Couronne');
   await expect(second.getByLabel('Matériau', { exact: true })).toHaveValue('E-Max');
   await expect(second.getByRole('button', { name: 'Appliquer à toutes les dents' })).toHaveCount(0);
   await page.getByLabel('Référence patient anonyme').fill('PAT-TEETH');
@@ -600,7 +704,7 @@ test('dentist orders show stage progress and the expected delivery date', async 
 
 test('laboratory identity, matching favicon and resource tabs with two-decimal quantities', async ({ page }) => {
   await session(page);
-  await mocks(page, path => path === '/api/inventory/' ? [{ id: 1, material_name: 'Zircone', quantity: '12.345678', unit: 'DISQUE', alert_threshold: '2.000000', unit_cost: '350.000000' }] : path === '/api/employee-profiles/' ? [{ id: 1, user: 1, role: 'CAO', contract_type: 'CDI', hire_date: '2026-01-01', is_available: true }] : undefined);
+  await mocks(page, path => path === '/api/inventory/' ? [{ id: 1, material_name: 'Zircone', quantity: '12.345678', unit: 'DISQUE', alert_threshold: '2.000000', unit_cost: '350.000000' }] : undefined);
   await page.goto('/static/');
   await expect(page).toHaveTitle('Gestion Labo');
   await expect(page.getByRole('heading', { name: 'À faire', exact: true })).toBeVisible();
@@ -615,8 +719,7 @@ test('laboratory identity, matching favicon and resource tabs with two-decimal q
   const quantity = page.getByLabel('Quantité positive');
   await expect(quantity).toHaveAttribute('step','0.01');
   await quantity.fill('1.23'); await quantity.press('4'); await expect(quantity).toHaveValue('1.23');
-  await page.getByRole('tab', { name: 'Personnel', exact: true }).click();
-  await expect(page.getByRole('cell', { name: 'CAO', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Personnel', exact: true })).toHaveCount(0);
   await page.getByRole('tab', { name: 'Matériaux', exact: true }).click();
   await expect(page.getByRole('cell', { name: '12,35', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '+ Ajouter un consommable', exact: true }).click();
@@ -690,6 +793,64 @@ test('cycle reason enables an explicit confirmation and free text remains availa
   await dialog.getByRole('button', { name: 'Bloquer la tâche' }).click();
   await expect.poll(() => calls.length).toBe(2);
   expect(calls[1]).toMatchObject({ action: 'planning-block', data: { notes: 'Situation exceptionnelle à expliquer.' } });
+});
+
+test('Replanifier queues one lab job, shows its progress, then refreshes the planning', async ({ page }) => {
+  await session(page);
+  const posts = []; let polls = 0; let workloadCalls = 0;
+  await planningMocks(page, (path, req, url) => {
+    if (path === '/api/planning/recalculate/' && req.method() === 'POST') { posts.push(req.headers()['idempotency-key']); return { status: 'QUEUED', event: 'evt-1', events: ['evt-1'], merged: false }; }
+    if (path === '/api/planning/recalculate/') {
+      expect(url.searchParams.get('event')).toBe('evt-1');
+      polls += 1;
+      return polls < 2 ? { event: 'evt-1', status: 'RUNNING', progress: { phase: 'SYNC', done: 300, total: 700 } }
+        : { event: 'evt-1', status: 'DONE', progress: { phase: 'DONE', changed: 12, blocked: 3, revision: 4 } };
+    }
+    if (path === '/api/planning/workload/') workloadCalls += 1;
+  });
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Planning', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Planning de fabrication' })).toBeVisible();
+  const button = page.getByRole('button', { name: 'Replanifier' });
+  await button.click();
+  await expect(page.getByRole('button', { name: 'Replanification…' })).toBeDisabled();
+  await expect(page.getByText('Replanification en cours : mise à jour des commandes (300/700).')).toBeVisible();
+  const before = workloadCalls;
+  await expect(page.getByText('Planning recalculé : 12 tâche(s) déplacée(s), 3 en attente.')).toBeVisible();
+  await expect(button).toBeEnabled();
+  await expect.poll(() => workloadCalls).toBeGreaterThan(before);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatch(/^[0-9a-f-]{36}$/);
+});
+
+test('start-up loads open and recent cases only; older history is searched on the server', async ({ page }) => {
+  await session(page);
+  const startup = []; const history = [];
+  await mocks(page, (path, req, url) => {
+    if (path !== '/api/prescriptions/') return undefined;
+    if (url.searchParams.get('scope') === 'archived') {
+      history.push(Object.fromEntries(url.searchParams));
+      const old = caseOrder({ id: 'old-1', patient_ref: 'OLD-777', status: 'CLOTURE', status_label: 'Essayage validé' });
+      return url.searchParams.get('page') === '1' ? { results: [old], next: 'http://localhost:8000/api/prescriptions/?page=2' } : { results: [{ ...old, id: 'old-2', patient_ref: 'OLD-778' }], next: null };
+    }
+    startup.push(Object.fromEntries(url.searchParams));
+    return { results: [caseOrder()], next: null };
+  });
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Commandes', exact: true }).first().click();
+  await expect.poll(() => startup.length).toBeGreaterThan(0);
+  expect(startup[0]).toMatchObject({ include_completed: 'true', page_size: '200' });
+  expect(startup[0].closed_since).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  const days = (Date.now() - new Date(startup[0].closed_since).getTime()) / 86400000;
+  expect(days).toBeGreaterThan(59); expect(days).toBeLessThan(62);
+  const panel = page.getByRole('region', { name: 'Historique complet' });
+  await panel.getByLabel('Rechercher dans l’historique').fill('OLD');
+  await panel.getByRole('button', { name: 'Rechercher dans l’historique' }).click();
+  await expect(panel.getByRole('heading', { name: 'OLD-777' })).toBeVisible();
+  expect(history[0]).toMatchObject({ scope: 'archived', search: 'OLD', page: '1', page_size: '20' });
+  await panel.getByRole('button', { name: 'Charger plus' }).click();
+  await expect(panel.getByRole('heading', { name: 'OLD-778' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Charger plus' })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Ouvrir le dossier OLD-777' }).click();
+  await expect(page.getByRole('dialog')).toContainText('OLD-777');
 });
 
 async function planningMocks(page,handler){
@@ -819,6 +980,7 @@ test('a successful command followed by a refresh failure cannot be submitted aga
   });
   await page.route('**/evidence/', async route => { if (committed) await route.abort('failed'); else await route.fallback(); });
   await page.goto('/static/'); await page.getByRole('button', { name: 'Commandes', exact: true }).first().click(); await page.getByRole('button', { name: 'Ouvrir le dossier PAT-TEST' }).click();
+  await page.getByRole('textbox', { name: 'Commentaire de progression / motif du blocage', exact: true }).fill('Technicien absent, intervention du responsable');
   await page.getByRole('button', { name: 'Démarrer', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('Action enregistrée');
   await expect(page.getByRole('region', { name: 'Votre action' })).toContainText('Actualisez');
@@ -836,11 +998,11 @@ test('planning calendar, Gantt and workload display backend tasks and filters',a
   await expect(page.locator('.planning-time-block small')).toContainText('08:00');
   await page.screenshot({path:info.outputPath('planning-calendar-desktop.png'),fullPage:true});
   await page.getByRole('button',{name:'Gantt',exact:true}).click();await expect(page.locator('.planning-gantt-bar')).toBeVisible();
-  await page.getByRole('button',{name:'Charge',exact:true}).click();await expect(page.getByRole('cell',{name:'11.11 %',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Charge',exact:true}).click();await expect(page.getByRole('img',{name:'Charge de travail par collaborateur'})).toBeVisible();await page.getByText('Voir les données',{exact:true}).click();await expect(page.getByRole('cell',{name:'11 %',exact:true})).toBeVisible();
   await page.setViewportSize({width:390,height:844});
   await expect(page.getByRole('heading',{name:'Planning de fabrication'})).toBeVisible();
   await expect.poll(()=>page.locator('.clinical-sidebar').evaluate(el=>el.getBoundingClientRect().right)).toBeLessThanOrEqual(0);
-  await page.locator('.planning-workload-table').scrollIntoViewIfNeeded();
+  await page.getByRole('img',{name:'Charge de travail par collaborateur'}).scrollIntoViewIfNeeded();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
   await page.screenshot({path:info.outputPath('planning-workload-mobile.png'),fullPage:true});
 });
@@ -881,8 +1043,13 @@ test('manufacturing task start and completion use existing case-command endpoint
     }
   });
   await page.goto('/static/');await page.getByRole('button',{name:'Commandes',exact:true}).first().click();await page.getByRole('button',{name:'Ouvrir le dossier PAT-TEST'}).click();
-  await page.getByRole('button',{name:'Démarrer',exact:true}).click();await page.getByRole('button',{name:'Terminer l’étape',exact:true}).click();
+  // Step 8.11: the task belongs to "Technicien CAO", so the manager's start is an intervention with a reason.
+  const start=page.getByRole('button',{name:'Démarrer',exact:true});
+  await expect(page.getByText(/Tâche affectée à Technicien CAO/)).toBeVisible();await expect(start).toBeDisabled();
+  await page.getByRole('textbox',{name:'Commentaire de progression / motif du blocage',exact:true}).fill('Technicien absent, livraison urgente');
+  await start.click();await page.getByRole('button',{name:'Terminer l’étape',exact:true}).click();
   await expect.poll(()=>calls.length).toBe(2);expect(calls.map(c=>c.action)).toEqual(['planning-start','planning-complete']);expect(calls[0].data.task).toBe(planningTask().id);
+  expect(calls[0].data.intervention_reason).toBe('Technicien absent, livraison urgente');
 });
 
 for (const width of [1440, 390]) {
@@ -980,12 +1147,73 @@ test('courier scans each custody step explicitly and hides successful QR and PIN
 });
 
 
+test('guided prescription: work type filters choices, implant needs a classified remark', async ({ page }) => {
+  await session(page, 'Cabinet Dentaire'); let submission;
+  const errors = await mocks(page, (path, req) => {
+    if (path === '/platform/pricing/') return { materials: { Zircone: '1200.00', 'E-Max': '1500.00' }, implant_supplement: '600.00', express_rate: '0.30' };
+    if (path === '/platform/dentist/orders/' && req.method() === 'POST') { submission = req.postDataJSON(); return caseOrder({ total_price: '2700.00' }); }
+    if (path === '/platform/dentist/orders/' && req.method() === 'GET') return [];
+  });
+  await page.goto('/static/');
+  await page.getByRole('button', { name: 'Nouvelle prescription', exact: true }).click().catch(() => {});
+  const check = page.getByRole('status', { name: 'Vérification de la prescription' });
+  await expect(check).toContainText('le laboratoire destinataire');
+  await page.getByLabel('Laboratoire destinataire').selectOption('labo1');
+  await page.getByLabel('Cabinet et adresse de collecte').selectOption('1');
+  await page.getByLabel('Référence patient anonyme').fill('PAT-GUIDE');
+  await page.getByRole('button', { name: 'Dent 11', exact: true }).click();
+  await page.getByRole('button', { name: 'Dent 36', exact: true }).click();
+  const front = page.getByRole('group', { name: 'Dent 11' }); const molar = page.getByRole('group', { name: 'Dent 36' });
+  await front.getByLabel('Type de travail', { exact: true }).selectOption('Facette');
+  await expect(front.getByLabel('Forme', { exact: true })).toHaveValue('Anatomique');
+  await expect(front.getByLabel('Matériau', { exact: true })).toHaveValue('E-Max');
+  await expect(front.getByLabel('Forme', { exact: true }).locator('option')).toHaveText(['Choisir', 'Anatomique']);
+  await front.getByLabel('Teinte', { exact: true }).selectOption('A1');
+  await molar.getByLabel('Type de travail', { exact: true }).selectOption('Couronne sur implant');
+  await expect(molar.getByText('Obligatoire : une remarque « Implant »')).toBeVisible();
+  await expect(molar.getByLabel('Forme', { exact: true }).locator('option')).toHaveText(['Choisir', 'Anatomique', 'Réduite (pour céramique)']);
+  await molar.getByLabel('Forme', { exact: true }).selectOption('Anatomique');
+  await expect(molar.getByLabel('Matériau', { exact: true }).locator('option')).toHaveText(['Choisir', /^Zircone · 1\s800,00\sMAD$/, /^E-Max · 2\s100,00\sMAD$/]);
+  await molar.getByLabel('Matériau', { exact: true }).selectOption('Zircone');
+  await expect(page.getByText(/^Base catalogue : 3\s300,00\sMAD \(dont supplément implant 600,00\sMAD\)/)).toBeVisible();
+  await molar.getByLabel('Teinte', { exact: true }).selectOption('A2');
+  await page.getByLabel('Je confirme la désinfection').check();
+  await expect(check).toContainText('la remarque « Implant » (système, diamètre, connexion)');
+  await page.getByRole('button', { name: 'Envoyer la prescription' }).click();
+  await expect(page.getByRole('button', { name: 'Fermer la notification', exact: true }).locator('..')).toContainText('Il manque : la remarque « Implant »');
+  expect(submission).toBeUndefined();
+  const remarks = page.getByRole('region', { name: 'Remarques au laboratoire' });
+  await remarks.getByRole('button', { name: 'Ajouter une remarque' }).click();
+  await expect(remarks.getByLabel('Type de la remarque 1')).toHaveValue('IMPLANT');
+  await remarks.getByLabel('Remarque 1', { exact: true }).fill(' Straumann BL 4.1 RC ');
+  await remarks.getByRole('button', { name: 'Ajouter une remarque' }).click();
+  await remarks.getByLabel('Type de la remarque 2').selectOption('OCCLUSION');
+  await remarks.getByLabel('Remarque 2', { exact: true }).fill('Légère sous-occlusion');
+  await expect(check).toHaveText('Prescription complète : prête à être envoyée.');
+  await page.getByRole('button', { name: 'Envoyer la prescription' }).click();
+  await expect(page.getByText('Prescription enregistrée', { exact: true })).toBeVisible();
+  expect(submission.clinical_items).toEqual([
+    { tooth_number: 11, function: 'Facette', form: 'Anatomique', shade: 'A1', material: 'E-Max' },
+    { tooth_number: 36, function: 'Couronne sur implant', form: 'Anatomique', shade: 'A2', material: 'Zircone' }]);
+  expect(submission.dentist_remarks).toEqual([{ category: 'IMPLANT', text: 'Straumann BL 4.1 RC' }, { category: 'OCCLUSION', text: 'Légère sous-occlusion' }]);
+  expect(errors).toEqual([]);
+});
+
+test('lab case dialog shows the dentist remarks by type', async ({ page }) => {
+  await session(page, 'Laboratoire', 'RECEPTION');
+  const order = caseOrder({ dentist_remarks: [{ category: 'IMPLANT', text: 'Straumann BL 4.1 RC' }] });
+  await mocks(page, path => path === '/api/prescriptions/' ? { results: [order], next: null } : undefined);
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Commandes', exact: true }).first().click();
+  const dialog = await openClinical(page);
+  await expect(dialog.getByRole('list', { name: 'Remarques du dentiste' })).toHaveText('Implant (système, diamètre, connexion) : Straumann BL 4.1 RC');
+});
+
 async function completeCapacityForm(page) {
   await page.getByRole('button', { name: 'Dent 11', exact: true }).click();
   await page.getByLabel('Laboratoire destinataire').selectOption('labo1');
   await page.getByLabel('Cabinet et adresse de collecte').selectOption('1');
   await page.getByLabel('Référence patient anonyme').fill('CAPACITY-TEST');
-  await page.getByLabel('Fonction', { exact: true }).selectOption('Couronne');
+  await page.getByLabel('Type de travail', { exact: true }).selectOption('Couronne');
   await page.getByLabel('Forme', { exact: true }).selectOption('Anatomique');
   await page.getByLabel('Teinte', { exact: true }).selectOption('A1');
   await page.getByLabel('Matériau', { exact: true }).selectOption('Zircone');
@@ -1207,8 +1435,10 @@ test('accounting dashboard shows only its finance subset and can refresh it', as
   let reads = 0;
   await mocks(page, path => { if (path === '/api/dashboard/summary/') { reads += 1; return dashboardFixture(false); } });
   await page.goto('/static/'); await page.getByRole('button', { name: 'Tableau de bord', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Finances', exact: true })).toBeVisible();
+  await expect(page.getByText('Facturé ce mois (émission)', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Chiffre d’affaires par mois', exact: true })).toBeVisible();
   await expect(page.getByText('Dossiers actifs', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Dossiers par étape', exact: true })).toHaveCount(0);
   const beforeRefresh = reads;
   await page.getByRole('button', { name: 'Actualiser le tableau de bord', exact: true }).click();
   await expect(page.getByText('Tableau de bord actualisé.', { exact: true })).toBeVisible(); expect(reads).toBe(beforeRefresh + 1);
@@ -1279,6 +1509,40 @@ test('identity server errors remain French and preserve the draft', async ({ pag
   await expect(form.getByLabel('Dénomination légale', { exact: true })).toHaveValue('Brouillon conservé');
 });
 
+test('manager uploads, previews and removes the laboratory stamp', async ({ page }) => {
+  await session(page); let profile = { ...identityFixture(), has_stamp: false }; const calls = [];
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const errors = await mocks(page, path => { if (path === '/api/laboratory-profile/') return profile; });
+  await page.route('**/api/laboratory-profile/stamp/', async route => {
+    const req = route.request(); const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    calls.push(req.method());
+    if (req.method() === 'GET') return route.fulfill({ status: 200, headers, contentType: 'image/png', body: png });
+    if (req.method() === 'PUT') expect(req.postData()).toContain('filename="cachet.png"');
+    profile = { ...profile, has_stamp: req.method() === 'PUT', updated_at: new Date(Date.now() + calls.length * 1000).toISOString() };
+    return route.fulfill({ status: 200, headers, json: profile });
+  });
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Configuration', exact: true }).click();
+  await page.locator('summary').filter({ hasText: /^Identité du laboratoire$/ }).click();
+  const stamp = page.getByRole('region', { name: 'Cachet et signature' });
+  await expect(stamp.getByText('Aucun cachet enregistré.')).toBeVisible();
+  await expect(stamp.getByRole('button', { name: 'Enregistrer le cachet' })).toBeDisabled();
+  await stamp.getByLabel('Image du cachet (PNG ou JPEG, 2 Mo max)').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('x') });
+  await stamp.getByRole('button', { name: 'Enregistrer le cachet' }).click();
+  await expect(stamp.getByRole('alert')).toHaveText('Le cachet doit être une image PNG ou JPEG de 2 Mo maximum.');
+  expect(calls).toEqual([]);
+  await stamp.getByLabel('Image du cachet (PNG ou JPEG, 2 Mo max)').setInputFiles({ name: 'cachet.png', mimeType: 'image/png', buffer: png });
+  await stamp.getByRole('button', { name: 'Enregistrer le cachet' }).click();
+  await expect(stamp.getByRole('img', { name: 'Cachet actuel du laboratoire' })).toBeVisible();
+  await stamp.getByLabel('Image du cachet (PNG ou JPEG, 2 Mo max)').setInputFiles({ name: 'cachet.png', mimeType: 'image/png', buffer: png });
+  await stamp.getByRole('button', { name: 'Enregistrer le cachet' }).click();
+  await expect.poll(() => calls.join()).toBe('PUT,GET,PUT,GET');
+  await stamp.getByRole('button', { name: 'Retirer le cachet' }).click();
+  await expect(stamp.getByText('Aucun cachet enregistré.')).toBeVisible();
+  expect(calls).toEqual(['PUT', 'GET', 'PUT', 'GET', 'DELETE']);
+  expect(errors).toEqual([]);
+});
+
 test('accounting can read identity but has no save action', async ({ page }) => {
   await session(page, 'Laboratoire', 'COMPTABILITE'); const methods = [];
   await mocks(page, (path, req) => { if (path === '/api/laboratory-profile/') { methods.push(req.method()); return identityFixture(); } });
@@ -1288,14 +1552,18 @@ test('accounting can read identity but has no save action', async ({ page }) => 
   await expect(form.getByLabel('Dénomination légale', { exact: true })).toHaveValue('Laboratoire Test Atlas');
   await expect(form.getByLabel('Dénomination légale', { exact: true })).toHaveAttribute('readonly', '');
   await expect(form.getByRole('button', { name: /Enregistrer/ })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Cachet et signature' }).getByText('Aucun cachet enregistré.')).toBeVisible();
+  await expect(page.getByRole('button', { name: /cachet/i })).toHaveCount(0);
   expect(methods).toEqual(['GET']);
 });
 
 test('technical workstation does not render or fetch laboratory identity', async ({ page }) => {
   await session(page, 'Laboratoire', 'FAO'); let reads = 0;
   await mocks(page, path => { if (path === '/api/laboratory-profile/') { reads += 1; return identityFixture(); } });
-  await page.goto('/static/'); await page.getByRole('button', { name: 'Configuration', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Configuration', exact: true }).last()).toBeVisible();
+  await page.goto('/static/');
+  await expect(page.getByRole('heading', { name: 'À faire', exact: true })).toBeVisible();
+  // Step 8.11: technicians no longer have Configuration at all in their short workspace.
+  await expect(page.getByRole('button', { name: 'Configuration', exact: true })).toHaveCount(0);
   await expect(page.locator('summary').filter({ hasText: /^Identité du laboratoire$/ })).toHaveCount(0);
   expect(reads).toBe(0);
 });
@@ -1435,8 +1703,8 @@ test('8.8 lot is created from the case with this case preselected', async ({ pag
   await mocks(page, (path, req) => {
     if (path === '/api/prescriptions/') return { results: [order], next: null };
     if (path === '/api/planning/tasks/') return { results: [{ ...planningTask(), workflow_step: 'PREPARATION_CNC', source_status: 'PREPARATION_CNC', status: 'READY', planned_start: '2020-01-01T08:00:00Z', planned_end: '2020-01-01T09:00:00Z' }], next: null };
-    if (path === '/api/production-lots/' && req.method() === 'POST') { posted = req.postDataJSON(); return { id: 'lot-1', code: posted.code, prescriptions: [id] }; }
-    if (path === '/api/production-lots/') return posted ? [{ id: 'lot-1', code: posted.code, prescriptions: [id] }] : [];
+    if (path === '/api/production-lots/' && req.method() === 'POST') { posted = req.postDataJSON(); return { id: 'lot-1', ...posted }; }
+    if (path === '/api/production-lots/') return posted ? [{ id: 'lot-1', ...posted }] : [];
     if (path === '/api/machines/') return [{ id: 3, name: 'Virtual mill' }];
   });
   await page.goto('/static/'); await page.getByRole('button', { name: 'Commandes', exact: true }).first().click();
@@ -1444,9 +1712,10 @@ test('8.8 lot is created from the case with this case preselected', async ({ pag
   const panel = dialog.getByRole('region', { name: 'Lot de production' });
   await expect(panel.getByLabel('Code du lot')).toHaveValue('LOT-PAT-TEST');
   await panel.getByLabel('Machine du lot').selectOption('3');
+  await panel.getByLabel('N° de lot fournisseur').fill(' ZR-2026-0417 ');
   await panel.getByRole('button', { name: 'Créer et lier le lot' }).click();
-  await expect.poll(() => posted).toEqual({ code: 'LOT-PAT-TEST', machine: 3, inventory_item: null, prescriptions: [id] });
-  await expect(dialog.getByText('Lot lié : LOT-PAT-TEST')).toBeVisible();
+  await expect.poll(() => posted).toEqual({ code: 'LOT-PAT-TEST', machine: 3, inventory_item: null, supplier_lot: 'ZR-2026-0417', prescriptions: [id] });
+  await expect(dialog.getByText('Lot lié : LOT-PAT-TEST (lot fournisseur ZR-2026-0417)')).toBeVisible();
   await expect(dialog.getByText(/Pourquoi cette affectation \?/)).toBeVisible();
 });
 
@@ -1502,4 +1771,318 @@ test('8.8 an inventory stock alert opens Stocks et lots on that consumable, not 
   await expect(page.getByRole('heading', { name: 'Stocks et lots de production' })).toBeVisible();
   await expect(page.locator('#inventory-item-7')).toHaveClass(/ring-2/);
   await expect(page.getByLabel('Consommable', { exact: true })).toHaveValue('7');
+});
+
+
+// ---------------- Step 8.9: interactive charts ----------------
+const seriesFixture = (days = 30) => ({
+  as_of: '2026-11-25T12:00:00Z', timezone: 'Africa/Casablanca', currency: 'MAD', days, load_days: 7,
+  daily: Array.from({ length: days }, (_, i) => ({ date: new Date(Date.UTC(2026, 10, 26 - days + i)).toISOString().slice(0, 10), orders_created: 1, orders_delivered: i % 2, delivered_on_time: i % 4 === 1 ? 1 : 0, reworks: 0 })),
+  stages: [{ key: 'COMMANDE', label: 'Commande', count: 2 }, { key: 'CONCEPTION', label: 'Planification et conception', count: 3 }],
+  team_load: [{ employee: 7, name: 'Demo Fabrication B', role: 'FAO', planned_minutes: 240, available_minutes: 480 }, { employee: 8, name: 'Demo CAD C', role: 'CAO', planned_minutes: 60, available_minutes: 480 }],
+  monthly_revenue: ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'].map((month, i) => ({ month, billed: `${1000 * (i + 1)}.00`, invoiced: i < 5 ? `${1000 * (i + 1)}.00` : '0.00', net_invoiced: i < 5 ? `${1000 * (i + 1)}.00` : '0.00' })),
+  aging: { not_due: '0.00', '0_30': '300.00', '31_60': '200.00', '61_90': '100.00', '90_plus': '0.00' },
+});
+
+test('8.9 dashboard charts: hover tooltip, data table, period switch and stage click-through', async ({ page }) => {
+  await session(page); const periods = [];
+  const errors = await mocks(page, (path, req, url) => {
+    if (path === '/api/dashboard/summary/') return dashboardFixture();
+    if (path === '/api/dashboard/series/') { const d = Number(url.searchParams.get('days')); periods.push(d); return seriesFixture(d); }
+    if (path === '/api/prescriptions/') return { results: [caseOrder({ status: 'SALLE_CAO' }), caseOrder({ id: 'case-cmd', patient_ref: 'PAT-CMD', status: 'DEMANDE_RECUE', current_step: { stage: 'COMMANDE' } })], next: null };
+  });
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Tableau de bord', exact: true }).click();
+  const stages = page.getByRole('img', { name: 'Dossiers actifs par étape' });
+  await expect(stages).toBeVisible();
+  await expect.poll(() => periods.at(-1)).toBe(30);
+  await stages.locator('.recharts-bar-rectangle').nth(1).hover();
+  await expect(page.locator('.chart-tooltip')).toContainText('Planification et conception');
+  await expect(page.locator('.chart-tooltip')).toContainText('3 dossiers');
+  const card = page.getByRole('region', { name: 'Dossiers par étape' });
+  await card.getByText('Voir les données', { exact: true }).click();
+  await expect(card.getByRole('cell', { name: 'Planification et conception', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '7 jours', exact: true }).click();
+  await expect.poll(() => periods.at(-1)).toBe(7);
+  await expect(page.getByText(/période : 7 derniers jours/)).toBeVisible();
+  await page.getByRole('button', { name: '30 jours', exact: true }).click();
+  await expect.poll(() => periods.at(-1)).toBe(30);
+  await page.getByRole('img', { name: 'Dossiers actifs par étape' }).locator('.recharts-bar-rectangle').first().click();
+  await expect(page.getByText('Étape : Commande · 1 dossier(s)')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ouvrir le dossier PAT-CMD' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ouvrir le dossier PAT-TEST' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Retirer le filtre', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Ouvrir le dossier PAT-TEST' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('8.9 team-load table action opens that technician in the planning by keyboard, at 390px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 }); await session(page);
+  await mocks(page, path => {
+    if (path === '/api/dashboard/summary/') return dashboardFixture();
+    if (path === '/api/dashboard/series/') return seriesFixture(30);
+    if (path === '/api/employee-profiles/') return [{ id: 7, name: 'Demo Fabrication B', role: 'FAO' }, { id: 8, name: 'Demo CAD C', role: 'CAO' }];
+  });
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Ouvrir la navigation', exact: true }).click();
+  await page.getByRole('button', { name: 'Tableau de bord', exact: true }).click();
+  await expect(page.getByRole('img', { name: /Charge de l’équipe/ })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  const card = page.getByRole('region', { name: 'Charge de l’équipe' });
+  await card.getByText('Voir les données', { exact: true }).click();
+  await expect(card.getByRole('cell', { name: '50 %', exact: true })).toBeVisible();
+  const action = card.getByRole('button', { name: 'Planning de Demo Fabrication B' });
+  await action.focus(); await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Planning', exact: true })).toBeVisible();
+  await expect(page.locator('select').filter({ has: page.locator('option[value="employee"]') }).first()).toHaveValue('employee');
+});
+
+test('8.9 billing charts: KPI strip, month bar drives the delivered table, aging opens the receivables', async ({ page }) => {
+  await session(page, 'Laboratoire', 'COMPTABILITE');
+  await mocks(page, path => {
+    if (path === '/api/dashboard/summary/') return dashboardFixture(false);
+    if (path === '/api/dashboard/series/') return seriesFixture(30);
+    if (path === '/api/billing/invoices/') return [{ id: 'inv-1', number: 'INV-1', clinic_name: 'Cabinet', total_amount: '1500.00', paid_amount: '900.00', balance: '600.00', payment_status: 'PARTIELLE', due_date: '2026-11-30', terms_days: 60, days_overdue: 0, lines: [] }];
+  });
+  await page.goto('/static/');
+  await expect(page.getByText('Factures émises', { exact: true })).toBeVisible();
+  await expect(page.getByText('Encaissé', { exact: true }).locator('..')).toContainText('900,00');
+  const revenue = page.getByRole('img', { name: 'Chiffre d’affaires livré par mois' });
+  await revenue.locator('.recharts-bar-rectangle').nth(4).hover();
+  await expect(page.locator('.chart-tooltip')).toContainText('octobre 2026');
+  await revenue.locator('.recharts-bar-rectangle').nth(4).click();
+  await expect(page.getByLabel('Mois de livraison', { exact: true })).toHaveValue('2026-10');
+  await page.getByRole('region', { name: 'Impayés par ancienneté' }).getByRole('button', { name: '31–60 jours' }).click();
+  await expect(page.locator('#billing-receivables')).toBeFocused();
+});
+
+
+// ---------------- Step 8.10: Personnel ----------------
+const personnelRow = (values = {}) => ({
+  id: 1, name: 'Salma Bennani', role: 'CAO', role_label: 'CAO', contract_type: 'CDD', hire_date: '2024-11-26', seniority_months: 23, is_available: true, account: null,
+  presence: { status: 'EN_POSTE', label: 'En poste', detail: '08:00–12:00, 13:00–17:00' }, shifts: [0, 1, 2, 3, 4].map(weekday => ({ id: weekday + 1, weekday, start_time: '08:00:00', end_time: '17:00:00' })), absences: [],
+  qualifications: [{ id: 1, qualification: 'cad-zircone', proficiency_level: 4, valid_until: null, expired: false }],
+  certifications: [{ id: 3, employee: 1, kind: 'CERTIFICATION', title: 'Certif zircone', issuer: 'Fournisseur', obtained_on: '2024-01-01', expires_on: '2026-11-01', qualification: 'cad-zircone', notes: '', state: 'EXPIREE' }],
+  load: { utilization: 62.5, planned_minutes: 1500, available_minutes: 2400 }, open_tasks: 3,
+  warnings: [{ level: 'critical', text: '« Certif zircone » expirée le 01/11/2026. La compétence « cad-zircone » reste utilisée par le planning : vérifiez avant d’affecter.' }], ...values });
+const personnelFixture = () => ({ date: '2026-11-25', skills: ['cad-zircone', 'fao-fraisage'], summary: { headcount: 2, on_duty: 1, absent: 1, renewals: 1 }, employees: [
+  personnelRow(),
+  personnelRow({ id: 2, name: 'Youssef Alaoui', role: 'FAO', role_label: 'FAO', contract_type: 'CDI', seniority_months: 5, presence: { status: 'ABSENT', label: 'Absent', detail: 'Jusqu’au 27/11 à 18:00' }, qualifications: [{ id: 2, qualification: 'fao-fraisage', proficiency_level: 3, valid_until: null, expired: false }], certifications: [], warnings: [], load: { utilization: null }, open_tasks: 0 }),
+] });
+
+for (const width of [1440, 390]) {
+  test(`8.10 personnel: overview, skill filter, sheet and one-step onboarding at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 }); await session(page);
+    let onboard = null;
+    const errors = await mocks(page, (path, req) => {
+      if (path === '/api/personnel/') return personnelFixture();
+      if (path === '/api/planning/accounts/') return [{ id: 41, name: 'Demo CAD C', role: 'LAB', workstation_role: 'CAO' }];
+      if (path === '/api/personnel/onboard/' && req.method() === 'POST') { onboard = req.postDataJSON(); return personnelRow({ id: 9, name: 'Nadia Tazi' }); }
+    });
+    await page.goto('/static/');
+    if (width === 390) await page.getByRole('button', { name: 'Ouvrir la navigation', exact: true }).click();
+    await page.getByRole('button', { name: 'Personnel', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Salma Bennani', exact: true })).toBeVisible();
+    await expect(page.getByText('CAO · CDD · depuis le 26/11/2024 (1 an et 11 mois)')).toBeVisible();
+    await expect(page.getByText(/reste utilisée par le planning/)).toBeVisible();
+    await page.getByLabel('Qui peut faire cette tâche ?').selectOption('fao-fraisage');
+    await expect(page.getByRole('heading', { name: 'Salma Bennani', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Youssef Alaoui', exact: true })).toBeVisible();
+    await page.getByLabel('Qui peut faire cette tâche ?').selectOption('');
+    await page.getByRole('button', { name: /Absents ou indisponibles/ }).click();
+    await expect(page.getByRole('heading', { name: 'Salma Bennani', exact: true })).toHaveCount(0);
+    await page.getByLabel('Présence').selectOption('ALL');
+    await page.getByRole('button', { name: 'Fiche de Salma Bennani', exact: true }).click();
+    const sheet = page.getByRole('dialog', { name: 'Fiche de Salma Bennani' });
+    await expect(sheet.getByRole('cell', { name: /^Certif zircone Fournisseur/ })).toBeVisible();
+    await expect(sheet.getByText('Expirée', { exact: true })).toBeVisible();
+    await expect(sheet.getByText('Lun–Ven 08:00–17:00')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    await page.getByRole('button', { name: 'Nouveau collaborateur', exact: true }).click();
+    const form = page.getByRole('dialog', { name: 'Nouveau collaborateur' });
+    await form.getByLabel('Prénom').fill('Nadia'); await form.getByLabel('Nom', { exact: true }).fill('Tazi');
+    await form.getByLabel('Poste principal').selectOption('FAO'); await form.getByLabel('Type de contrat').selectOption('STAGE');
+    await form.getByLabel('Date d’entrée').fill('2026-12-01');
+    await form.getByRole('button', { name: 'Sam', exact: true }).click();
+    await expect(form.getByText('Lun–Sam 08:00–17:00')).toBeVisible();
+    await form.getByLabel('Compétence', { exact: true }).fill('fao-fraisage');
+    await form.getByRole('button', { name: 'Ajouter un diplôme ou une certification', exact: true }).click();
+    await form.getByLabel('Intitulé').fill('BTS Prothèse dentaire'); await form.getByLabel('Obtenu le').fill('2025-07-01');
+    await form.getByRole('button', { name: 'Ajouter à l’équipe', exact: true }).click();
+    await expect.poll(() => onboard).not.toBeNull();
+    expect(onboard).toMatchObject({ first_name: 'Nadia', last_name: 'Tazi', role: 'FAO', contract_type: 'STAGE', hire_date: '2026-12-01', platform_account: null,
+      qualifications: [{ qualification: 'fao-fraisage', proficiency_level: 3, valid_until: null }],
+      certifications: [{ kind: 'CERTIFICATION', title: 'BTS Prothèse dentaire', obtained_on: '2025-07-01', expires_on: null }] });
+    expect(onboard.shifts.map(s => s.weekday)).toEqual([0, 1, 2, 3, 4, 5]);
+    await expect(form).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('8.10 certification alert opens the person in the Personnel tab', async ({ page }) => {
+  await session(page);
+  await mocks(page, path => {
+    if (path === '/api/personnel/') return personnelFixture();
+    if (path === '/api/alerts/') return [{ id: 'certification-3', type: 'certification', section: 'personnel', resource_id: 1, name: 'Salma Bennani', reference: 'Certif zircone', message: 'La certification « Certif zircone » de Salma Bennani a expiré le 01/11/2026. Avertissement seulement : le planning n’est pas bloqué.', due_date: '2026-11-01', overdue: true }];
+  });
+  await page.goto('/static/');
+  await page.getByText(/Avertissement seulement/).first().click();
+  await expect(page.getByRole('dialog', { name: 'Fiche de Salma Bennani' })).toBeVisible();
+});
+
+test('8.10 personnel tab is hidden from technicians', async ({ page }) => {
+  await session(page, 'Laboratoire', 'CAO'); await mocks(page);
+  await page.goto('/static/');
+  await expect(page.getByRole('heading', { name: 'À faire', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Personnel', exact: true })).toHaveCount(0);
+});
+
+test('Configuration no longer manages staff: Personnel lives only in its own tab', async ({ page }) => {
+  await session(page); await mocks(page);
+  await page.goto('/static/');
+  await page.getByRole('button', { name: 'Configuration', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Parc Machine', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tab', { name: 'Personnel', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Nouveau collaborateur', exact: true })).toHaveCount(0);
+  await expect(page.getByText('Identifiant du collaborateur')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Personnel', exact: true })).toBeVisible();
+});
+
+
+// ---------------- Step 8.11: secondary posts, technician view, reassignment ----------------
+test('8.11 technicians get a short workspace and Mon planning lists only their tasks', async ({ page }) => {
+  await session(page, 'Laboratoire', 'CAO'); const queries = [];
+  const order = caseOrder({ status: 'SALLE_CAO' });
+  await mocks(page, (path, req, url) => {
+    if (path === '/api/prescriptions/') return { results: [order], next: null };
+    if (path === '/api/planning/tasks/') { queries.push(Object.fromEntries(url.searchParams)); return { results: [planningTask(), { ...planningTask(), id: 'b94eb25f-4910-47cb-920d-8c1011539c02', title: 'Finition', planned_start: null, planned_end: null, status: 'PENDING' }], next: null }; }
+  });
+  await page.goto('/static/');
+  const nav = page.getByRole('navigation', { name: 'Navigation du laboratoire' });
+  for (const label of ['À faire', 'Mon planning', 'Commandes']) await expect(nav.getByRole('button', { name: label, exact: true })).toBeVisible();
+  for (const label of ['Planning', 'Personnel', 'Facturation', 'Configuration', 'Tableau de bord', 'Stocks et lots']) await expect(nav.getByRole('button', { name: label, exact: true })).toHaveCount(0);
+  await nav.getByRole('button', { name: 'Mon planning', exact: true }).click();
+  await expect(page.getByText('Conception CAO', { exact: false }).first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sans créneau' })).toBeVisible();
+  expect(queries.at(-1).employee).toBe('me');
+  await page.getByRole('button', { name: 'Ouvrir le dossier PAT-TEST' }).first().click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+test('8.11 FAO keeps Stocks et lots in the short workspace', async ({ page }) => {
+  await session(page, 'Laboratoire', 'FAO'); await mocks(page);
+  await page.goto('/static/');
+  await expect(page.getByRole('navigation', { name: 'Navigation du laboratoire' }).getByRole('button', { name: 'Stocks et lots', exact: true })).toBeVisible();
+});
+
+test('8.11 personnel: secondary posts, absence and one-click reassignment to a present technician', async ({ page }) => {
+  await session(page); const writes = [];
+  const absent = personnelRow({ id: 2, name: 'Youssef Alaoui', role: 'FAO', role_label: 'FAO', presence: { status: 'ABSENT', label: 'Absent', detail: 'Jusqu’au 27/11 à 18:00' }, certifications: [], warnings: [{ level: 'critical', text: '1 tâche(s) à réaffecter : ouvrez la fiche pour voir les remplaçants proposés.' }],
+    to_reassign: [{ id: 'task-9', title: 'Préparation FAO', patient_ref: 'PAT-77', required_role: 'FAO', planned_start: '2026-11-27T09:00:00Z', locked: true, reason: 'Collaborateur absent ou indisponible' }] });
+  const salma = personnelRow({ secondary_roles: [], secondary_labels: [] });
+  await mocks(page, (path, req) => {
+    if (path === '/api/personnel/') return { ...personnelFixture(), summary: { headcount: 2, on_duty: 1, absent: 1, renewals: 1, to_reassign: 1 }, employees: [salma, absent] };
+    if (path === '/api/planning/tasks/task-9/suggestions/') return { task: 'task-9', movable: true, results: [{ employee: 1, name: 'Salma Bennani', main_role: 'CAO', via_secondary: true, start: '2026-11-27T10:00:00Z', end: '2026-11-27T11:00:00Z', machine: null, machine_slot: 1, score: 0.8, late: false }] };
+    if (req.method() !== 'GET') { writes.push({ path, method: req.method(), body: req.postDataJSON(), key: req.headers()['idempotency-key'] }); return {}; }
+  });
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Personnel', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Tâches à réaffecter/ })).toContainText('1');
+  // Secondary post on Salma (CAO) → also FAO.
+  await page.getByRole('button', { name: 'Fiche de Salma Bennani', exact: true }).click();
+  let sheet = page.getByRole('dialog', { name: 'Fiche de Salma Bennani' });
+  await sheet.getByRole('group', { name: 'Postes secondaires' }).getByRole('button', { name: 'FAO', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Enregistrer les postes', exact: true }).click();
+  await expect.poll(() => writes.find(w => w.method === 'PATCH')).toMatchObject({ path: '/api/employee-profiles/1/', body: { secondary_roles: ['FAO'] } });
+  await page.keyboard.press('Escape');
+  // Absent Youssef: see replacements and reassign in one click.
+  await page.getByRole('button', { name: 'Fiche de Youssef Alaoui', exact: true }).click();
+  sheet = page.getByRole('dialog', { name: 'Fiche de Youssef Alaoui' });
+  await sheet.getByRole('button', { name: 'Voir les remplaçants' }).click();
+  await expect(sheet.getByText('via poste secondaire')).toBeVisible();
+  await sheet.getByRole('button', { name: 'Réaffecter à Salma Bennani', exact: true }).click();
+  await expect.poll(() => writes.find(w => w.path === '/api/planning/tasks/task-9/assign/')).toBeTruthy();
+  const assign = writes.find(w => w.path === '/api/planning/tasks/task-9/assign/');
+  expect(assign.body).toMatchObject({ employee: 1, start: '2026-11-27T10:00:00Z', end: '2026-11-27T11:00:00Z', machine_slot: 1 });
+  expect(assign.key).toMatch(/^[0-9a-f-]{36}$/);
+  // Declare an absence (the sheet stays open after a reassignment).
+  await sheet.getByRole('button', { name: 'Déclarer une absence', exact: true }).click();
+  await sheet.getByLabel('Du', { exact: true }).fill('2026-12-01T08:00'); await sheet.getByLabel('Au', { exact: true }).fill('2026-12-03T18:00');
+  await sheet.getByLabel('Motif (facultatif)').fill('Congé');
+  await sheet.getByRole('button', { name: 'Enregistrer l’absence', exact: true }).click();
+  await expect.poll(() => writes.find(w => w.path === '/api/planning/availability/')).toMatchObject({ body: { employee: 2, availability_type: 'ABSENCE', notes: 'Congé' } });
+});
+
+// ---------------- Fix round 29 Nov ----------------
+test('fix: Réapprovisionner prefills the movement form and the material form has no price', async ({ page }) => {
+  await session(page);
+  await mocks(page, path => path === '/api/inventory/' ? [{ id: 6, material_name: 'Zircone', quantity: '2.000000', unit: 'DISQUE', alert_threshold: '3.000000', unit_cost: '850', is_low_stock: true }] : undefined);
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Stocks et lots', exact: true }).click();
+  await page.getByRole('tab', { name: 'Matériaux', exact: true }).click();
+  await expect(page.getByText(/Seuil : quantité minimale/)).toBeVisible();
+  await page.getByRole('button', { name: '+ Ajouter un consommable', exact: true }).click();
+  await expect(page.getByLabel(/Coût unitaire/)).toHaveCount(0);
+  await page.reload(); await page.getByRole('button', { name: 'Stocks et lots', exact: true }).click();
+  await page.getByRole('tab', { name: 'Matériaux', exact: true }).click();
+  await page.getByRole('button', { name: 'Réapprovisionner Zircone', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Stock', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByLabel('Consommable', { exact: true })).toHaveValue('6');
+  await expect(page.getByLabel('Mouvement', { exact: true })).toHaveValue('RESTOCK');
+  await expect(page.getByText('Seuil : 3 DISQUE')).toBeVisible();
+});
+
+test('fix: planning has one Poste filter and a projected delay is not shown as late', async ({ page }) => {
+  await session(page);
+  await planningMocks(page, path => path === '/api/work-queue/' ? { results: [queueRow({ risk: 'LATE', deadline_at: '2099-01-01T17:00:00Z' })], next: null } : undefined);
+  await page.goto('/static/');
+  await expect(page.getByText('Retard prévu')).toBeVisible();
+  await page.getByRole('button', { name: 'Planning', exact: true }).click();
+  await expect(page.getByLabel('Poste', { exact: true })).toHaveCount(1);
+  await expect(page.getByLabel('Rôle', { exact: true })).toHaveCount(0);
+});
+
+test('fix: personnel links a login account and waits for the replan', async ({ page }) => {
+  await session(page); const patches = []; let reads = 0;
+  await mocks(page, (path, req) => {
+    if (path === '/api/personnel/') { reads += 1; return { ...personnelFixture(), planning_pending: reads === 1, employees: [personnelRow({ platform_account: null, to_reassign: [] })] }; }
+    if (path === '/api/planning/accounts/') return [{ id: 41, name: 'Demo CAD C', role: 'LAB', workstation_role: 'CAO' }, { id: 42, name: 'Demo FAO', role: 'LAB', workstation_role: 'FAO' }];
+    if (path === '/api/employee-profiles/1/' && req.method() === 'PATCH') { patches.push(req.postDataJSON()); return {}; }
+  });
+  await page.goto('/static/'); await page.getByRole('button', { name: 'Personnel', exact: true }).click();
+  await page.getByRole('button', { name: 'Fiche de Salma Bennani', exact: true }).click();
+  await expect.poll(() => reads, { timeout: 8000 }).toBeGreaterThan(1);
+  const sheet = page.getByRole('dialog');
+  await expect(sheet.getByText(/Replanification en cours/)).toHaveCount(0);
+  const select = sheet.getByLabel('Compte utilisé par cette personne');
+  await expect(select.getByRole('option')).toHaveText(['Aucun', 'Demo CAD C']);
+  await select.selectOption('41');
+  await sheet.getByRole('button', { name: 'Enregistrer le compte', exact: true }).click();
+  await expect.poll(() => patches).toEqual([{ platform_account: 41 }]);
+});
+
+test('password: forgotten request from the sign-in page and forced change after an admin reset', async ({ page }) => {
+  const calls = [];
+  await mocks(page, (path, req) => {
+    if (path === '/platform/password-help/') { calls.push(req.postDataJSON()); return { detail: 'Demande transmise. Si ce compte existe, l’administrateur vous communiquera un mot de passe temporaire.' }; }
+    if (path === '/platform/login/') return { token: 'fixture-token', account: { id: 3, name: 'Dentiste test', role: 'DENTIST', email: '', workstation_role: 'MANAGER', must_change_password: true } };
+    if (path === '/platform/me/password/') { calls.push(req.postDataJSON()); return { detail: 'Mot de passe modifié.' }; }
+  });
+  await page.goto('/static/');
+  await page.locator('#login-portal').selectOption('DENTIST');
+  await page.getByRole('button', { name: 'Mot de passe oublié ?' }).click();
+  await expect(page.locator('#login-password')).toHaveCount(0);
+  await page.locator('#login-name').fill('Dentiste test');
+  await page.getByRole('button', { name: /Envoyer la demande/ }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Demande transmise' })).toBeVisible();
+  expect(calls[0]).toEqual({ name: 'Dentiste test', role: 'DENTIST' });
+  await page.getByRole('button', { name: '← Retour à la connexion' }).click();
+  await page.locator('#login-password').fill('Temp-1111-Riad');
+  await page.getByRole('button', { name: /Accéder à mon espace/ }).click();
+  const forced = page.getByRole('region', { name: 'Choisir votre mot de passe' });
+  await expect(forced).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Annuler' })).toHaveCount(0);
+  await forced.getByLabel('Mot de passe actuel').fill('Temp-1111-Riad');
+  await forced.getByLabel(/^Nouveau mot de passe/).fill('Ziz-5521-Ifrane');
+  await forced.getByLabel('Confirmer le nouveau mot de passe').fill('Ziz-5521-Ifrane');
+  await forced.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(forced).toHaveCount(0);
+  expect(calls[1]).toEqual({ current_password: 'Temp-1111-Riad', new_password: 'Ziz-5521-Ifrane' });
 });

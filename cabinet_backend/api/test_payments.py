@@ -45,8 +45,9 @@ class PaymentTests(WorkflowFixtures, TenantTestCase):
             self.dentist = PlatformAccount.objects.create(name='Payment dentist', login_key='payment-dentist', role='DENTIST')
         self.client = APIClient(HTTP_HOST=self.get_test_tenant_domain())
         self.client.force_authenticate(self.manager)
+        # Explicit 60-day terms: these tests are about aging boundaries, not the default.
         self.clinic = PartnerClinic.objects.create(name='Payment clinic', pickup_address='Test address',
-            contact_phone='000', platform_dentist=self.dentist)
+            contact_phone='000', platform_dentist=self.dentist, payment_terms_days=60)
         self.invoice = self.make_invoice()
 
     def make_invoice(self, clinic=None, amount='1000.00'):
@@ -182,6 +183,23 @@ class PaymentTests(WorkflowFixtures, TenantTestCase):
                 self.assertEqual(row['oldest_overdue_days'], days)
                 self.assertEqual(sum(row['buckets'].values())+row['not_due'], row['total_due'])
                 for name, amount in row['buckets'].items(): self.assertEqual(amount, 1000 if name == bucket else 0)
+
+    def test_new_practice_defaults_to_five_days_of_payment_terms(self):
+        # The phone is optional: a practice can be created without one.
+        response = self.client.post('/api/partner-clinics/', {'name': 'Nouveau cabinet', 'pickup_address': 'Adresse',
+            'platform_dentist': self.dentist.pk}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['payment_terms_days'], 5)
+        self.assertEqual(response.data['contact_phone'], '')
+        url = f"/api/partner-clinics/{response.data['id']}/"
+        for phone, expected in [('06 12 34 56 78', '06 12 34 56 78'), ('+212 612-345-678', '+212 612-345-678'), ('  ', '')]:
+            result = self.client.patch(url, {'contact_phone': phone}, format='json')
+            self.assertEqual((result.status_code, result.data['contact_phone']), (200, expected))
+        for phone in ['000', '123', 'appeler le cabinet', '0612345678901234']:
+            result = self.client.patch(url, {'contact_phone': phone}, format='json')
+            self.assertEqual(result.status_code, 400, phone)
+            self.assertEqual(result.data['contact_phone'], ['Enter a valid phone number or leave the field empty.'])
+        self.assertEqual(PartnerClinic.objects.get(pk=response.data['id']).contact_phone, '')
 
     def test_today_uses_casablanca_and_terms_are_bounded_at_db_and_api(self):
         at = datetime(2027, 6, 1, 23, 30, tzinfo=utc.utc)

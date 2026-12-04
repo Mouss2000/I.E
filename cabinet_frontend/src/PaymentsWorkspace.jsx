@@ -1,8 +1,9 @@
+import { reminderMessage, whatsappLink } from './whatsapp';
 import { useEffect, useRef, useState } from 'react';
 import api from './api/client';
 import ActionDialog from './ActionDialog';
 import { Button, control, Feedback, Field, Paged, Panel } from './IntegrationUI';
-import { allRows, errorText, money, retryableRequest } from './api/contracts';
+import { allRows, download, errorText, money, retryableRequest } from './api/contracts';
 import { labDate } from './planningTime';
 import { agingLabel, allocateOldest, allocationTotal, cents, decimal, paymentMethodLabel } from './paymentHelpers';
 
@@ -21,7 +22,7 @@ export default function PaymentsWorkspace({ invoices, clinics, onChanged }) {
     return () => abort.abort();
   }, [invoices, reload]);
   async function changed() { await onChanged(); setReload(value => value + 1); }
-  return <><Feedback error={error} /><Panel title="Encaissements"><div className="flex flex-wrap gap-3">
+  return <><Feedback error={error} /><ExcelExport /><Panel title="Encaissements"><div className="flex flex-wrap gap-3">
     <Button onClick={event => { opener.current = event.currentTarget; setRecord(true); }}>Enregistrer un encaissement</Button>
     <Button onClick={() => setReload(value => value + 1)}>Actualiser les encaissements</Button></div>
     {!data ? <p>Chargement des encaissements…</p> : <Paged rows={data.payments}>{rows => <div className="space-y-3">{rows.map(payment => <article key={payment.id} className="space-y-2 rounded-xl border border-slate-200 p-3">
@@ -30,11 +31,26 @@ export default function PaymentsWorkspace({ invoices, clinics, onChanged }) {
       {payment.reversal ? <p className="text-sm text-amber-800">{payment.reversal.reason === 'IMPAYE' ? 'Signalé impayé' : 'Saisie annulée'} · preuve conservée</p>
         : <Button onClick={event => { opener.current = event.currentTarget; setReverse(payment); }}>{['CHEQUE', 'LCN'].includes(payment.method) ? 'Marquer comme impayé / Annuler la saisie' : 'Annuler la saisie'}</Button>}
     </article>)}{!rows.length && <p>Aucun encaissement enregistré.</p>}</div>}</Paged>}
-  </Panel><Panel title="Impayés"><p className="text-sm text-slate-600">Ancienneté depuis l’échéance. Les trop-perçus restent séparés des montants dus ; aucune compensation automatique.</p>
-    {!data ? <p>Chargement des créances…</p> : <div role="region" aria-label="Ancienneté des créances" tabIndex={0} className="max-w-full overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead><tr>{['Cabinet', 'Délai', 'Total dû', 'Non échu', ...bucketKeys.map(agingLabel), 'Trop-perçu à régulariser'].map(label => <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead>
-      <tbody>{data.receivables.map(row => <tr key={row.clinic} className="border-t border-slate-200"><th scope="row" className="p-2">{clinics.find(clinic => clinic.id === row.clinic)?.name || 'Cabinet'}</th><td className="p-2">{row.terms_days} jours</td><td className="p-2">{money(row.total_due)}</td><td className="p-2">{money(row.not_due)}</td>{bucketKeys.map(key => <td key={key} className="p-2">{money(row.buckets[key])}</td>)}<td className="p-2">{money(row.overpaid_amount)}</td></tr>)}</tbody></table>{!data.receivables.length && <p>Aucune créance.</p>}</div>}
-  </Panel>{record && <PaymentDialog invoices={invoices} clinics={clinics} onSaved={changed} onClose={() => setRecord(false)} returnFocus={opener} />}
+  </Panel><div id="billing-receivables" tabIndex={-1} className="scroll-mt-24 outline-none"><Panel title="Impayés"><p className="text-sm text-slate-600">Ancienneté depuis l’échéance. Les trop-perçus restent séparés des montants dus ; aucune compensation automatique.</p>
+    {!data ? <p>Chargement des créances…</p> : <div role="region" aria-label="Ancienneté des créances" tabIndex={0} className="max-w-full overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead><tr>{['Cabinet', 'Délai', 'Total dû', 'Non échu', ...bucketKeys.map(agingLabel), 'Trop-perçu à régulariser', 'Relance'].map(label => <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead>
+      <tbody>{data.receivables.map(row => <tr key={row.clinic} className="border-t border-slate-200"><th scope="row" className="p-2">{clinics.find(clinic => clinic.id === row.clinic)?.name || 'Cabinet'}</th><td className="p-2">{row.terms_days} jours</td><td className="p-2">{money(row.total_due)}</td><td className="p-2">{money(row.not_due)}</td>{bucketKeys.map(key => <td key={key} className="p-2">{money(row.buckets[key])}</td>)}<td className="p-2">{money(row.overpaid_amount)}</td><td className="p-2"><ReminderLink row={row} clinic={clinics.find(clinic => clinic.id === row.clinic)} /></td></tr>)}</tbody></table>{!data.receivables.length && <p>Aucune créance.</p>}</div>}
+  </Panel></div>{record && <PaymentDialog invoices={invoices} clinics={clinics} onSaved={changed} onClose={() => setRecord(false)} returnFocus={opener} />}
     {reverse && <ReversalDialog payment={reverse} onSaved={changed} onClose={() => setReverse(null)} returnFocus={opener} />}</>;
+}
+
+function ExcelExport() {
+  const [month, setMonth] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  async function exportWorkbook() {
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      await download(api, 'exports/excel/' + (month ? `?month=${month}` : ''), `gestion-labo-${month || labDate(new Date())}.xlsx`);
+    } catch (cause) { setError(errorText(cause)); } finally { setBusy(false); }
+  }
+  return <Panel title="Export Excel"><p className="text-sm text-slate-600">Un classeur avec trois onglets : Cas, Factures et Paiements. Laissez le mois vide pour tout exporter.</p>
+    <Feedback error={error} /><div className="flex flex-wrap items-end gap-3">
+      <Field label="Mois (facultatif)"><input type="month" value={month} onChange={event => setMonth(event.target.value)} className={control} /></Field>
+      <Button disabled={busy} onClick={exportWorkbook}>{busy ? 'Préparation…' : 'Télécharger le fichier Excel'}</Button></div></Panel>;
 }
 
 function PaymentDialog({ invoices, clinics, onSaved, onClose, returnFocus }) {
@@ -78,7 +94,7 @@ function PaymentDialog({ invoices, clinics, onSaved, onClose, returnFocus }) {
         {method !== 'ESPECES' && <><Field label="Référence du paiement"><input className={control} required maxLength={60} value={reference} onChange={event => setReference(event.target.value)} /></Field><Field label="Banque"><input className={control} required maxLength={80} value={bank} onChange={event => setBank(event.target.value)} /></Field></>}
         {['CHEQUE', 'LCN'].includes(method) && <Field label={method === 'LCN' ? 'Échéance LCN (obligatoire)' : 'Échéance du chèque (facultative)'}><input className={control} type="date" required={method === 'LCN'} value={due} onChange={event => setDue(event.target.value)} /></Field>}
       </div>{method === 'ESPECES' && <p className="text-sm text-slate-600">Conservez un reçu signé.</p>}
-      <p className="text-sm text-slate-600">Délai du cabinet : {clinics.find(item => String(item.id) === clinic)?.payment_terms_days ?? 60} jours. Répartition préremplie par échéance la plus ancienne ; vous pouvez la modifier.</p>
+      <p className="text-sm text-slate-600">Délai du cabinet : {clinics.find(item => String(item.id) === clinic)?.payment_terms_days ?? 5} jours. Répartition préremplie par échéance la plus ancienne ; vous pouvez la modifier.</p>
       <div className="space-y-3">{available.map(invoice => <div key={invoice.id} className="space-y-2 rounded-xl border border-slate-200 p-3"><p className="break-words text-sm">{invoice.number} · échéance {day(invoice.due_date)} · reste {money(invoice.balance)}</p><Field label={`Affectation à ${invoice.number} (MAD)`}><input className={control} type="number" min="0" max={invoice.balance} step="0.01" value={allocations[invoice.id] || ''} onChange={event => setAllocations(previous => ({ ...previous, [invoice.id]: event.target.value }))} /></Field></div>)}{clinic && !available.length && <p>Aucune facture avec un solde positif pour ce cabinet.</p>}</div>
       <p role="status">Total réparti : {total == null ? 'Montant à vérifier' : money(total)}. Aucun montant ne peut rester sans affectation.</p>
       <Field label="Notes de l’encaissement (facultatives)"><textarea className={control} value={notes} onChange={event => setNotes(event.target.value)} /></Field>
@@ -104,4 +120,14 @@ function ReversalDialog({ payment, onSaved, onClose, returnFocus }) {
         <Field label="Précision (facultative)"><textarea className={control} value={notes} onChange={event => setNotes(event.target.value)} /></Field>
         <div className="flex flex-wrap gap-3"><Button type="submit">Confirmer l’annulation du paiement</Button><Button onClick={onClose}>Conserver le paiement</Button></div></fieldset></form>}
   </ActionDialog>;
+}
+
+// Unpaid reminder for one practice: only when something is overdue; a person sends it from WhatsApp.
+function ReminderLink({ row, clinic }) {
+  const overdue = Object.values(row.buckets).reduce((sum, value) => sum + Number(value), 0);
+  if (!(overdue > 0)) return <span className="text-xs text-slate-400">—</span>;
+  const link = whatsappLink(clinic?.contact_phone, reminderMessage({ clinicName: clinic?.name, amount: money(overdue), days: row.oldest_overdue_days }, sessionStorage.getItem('tenant_name') || ''));
+  return link
+    ? <a href={link} target="_blank" rel="noopener noreferrer" aria-label={`Relancer ${clinic?.name || 'le cabinet'} sur WhatsApp`} className="whitespace-nowrap rounded-lg border border-emerald-600/40 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100">Relancer sur WhatsApp</a>
+    : <span className="text-xs text-slate-500">Numéro invalide</span>;
 }

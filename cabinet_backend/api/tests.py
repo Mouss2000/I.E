@@ -1,8 +1,7 @@
 from django_tenants.test.cases import TenantTestCase
 from rest_framework.test import APIClient
 from datetime import date, timedelta
-from .alerts import _qty, laboratory_alerts
-from .models import StockItem, StaffMember, Equipment
+from .alerts import _qty
 import uuid
 from django_tenants.utils import schema_context
 from customers.models import PlatformAccount
@@ -30,84 +29,13 @@ class ConfigurationTests(WorkflowFixtures, TenantTestCase):
 
     def test_anonymous_configuration_access_is_denied(self):
         self.client.force_authenticate(user=None)
-        for endpoint in ('staff', 'equipment', 'stock', 'alerts', 'prescriptions'):
+        for endpoint in ('machines', 'inventory', 'alerts', 'prescriptions'):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(self.client.get(f'/api/{endpoint}/').status_code, 401)
 
-    def test_resource_lifecycle(self):
-        resources = {
-            'staff': {'reference': 'P-1', 'name': 'Technicien test', 'role': 'CFAO'},
-            'equipment': {'reference': 'E-1', 'name': 'Four test', 'capacity': 12, 'tasks': 'Frittage'},
-            'stock': {'reference': 'S-1', 'name': 'Disque test', 'quantity': '3.50', 'received_date': '2026-10-26'},
-        }
-        for endpoint, payload in resources.items():
-            with self.subTest(endpoint=endpoint):
-                url = f'/api/{endpoint}/'
-                created = self.client.post(url, payload, format='json')
-                self.assertEqual(created.status_code, 201, created.data)
-                detail = f'{url}{created.data["id"]}/'
-                self.assertEqual(self.client.get(detail).data['reference'], payload['reference'])
-                duplicate = self.client.post(url, payload, format='json')
-                self.assertEqual(duplicate.status_code, 400)
-                self.assertIn('reference', duplicate.data)
-                changed = self.client.patch(detail, {'name': 'Modifié'}, format='json')
-                self.assertEqual(changed.status_code, 200, changed.data)
-                self.assertEqual(self.client.get(detail).data['name'], 'Modifié')
-                self.assertEqual(self.client.delete(detail).status_code, 204)
-                self.assertEqual(self.client.get(detail).status_code, 404)
-
-    def test_stock_rejects_negative_quantities_and_invalid_dates(self):
-        base = {'reference': 'S-1', 'name': 'Disque', 'quantity': '2', 'received_date': '2026-10-26'}
-        for change, field in [({'quantity': '-1'}, 'quantity'), ({'minimum_quantity': '-1'}, 'minimum_quantity'), ({'expiry_date': '2026-10-25'}, 'expiry_date')]:
-            response = self.client.post('/api/stock/', {**base, **change}, format='json')
-            self.assertEqual(response.status_code, 400)
-            self.assertIn(field, response.data)
-        created = self.client.post('/api/stock/', base, format='json')
-        response = self.client.patch(f'/api/stock/{created.data["id"]}/', {'expiry_date': '2026-10-25'}, format='json')
-        self.assertEqual(response.status_code, 400)
-
-    def test_equipment_requires_positive_capacity(self):
-        response = self.client.post('/api/equipment/', {'reference': 'E-1', 'name': 'Four', 'capacity': 0, 'tasks': 'Frittage'}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('capacity', response.data)
-
-    def test_active_account_requires_identifier(self):
-        response = self.client.post('/api/staff/', {'reference': 'P-1', 'name': 'Test', 'role': 'CFAO', 'account_status': 'ACTIF'}, format='json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('account_username', response.data)
-
     def test_unknown_tenant_cannot_access_configuration(self):
-        response = self.client.get('/api/staff/', HTTP_HOST='unknown.localhost')
+        response = self.client.get('/api/machines/', HTTP_HOST='unknown.localhost')
         self.assertEqual(response.status_code, 404)
-
-    def test_alert_boundaries_and_resolution(self):
-        today = date(2026, 10, 26)
-        stock = StockItem.objects.create(reference='S-1', name='Zircone', quantity=5, minimum_quantity=5, received_date=today)
-        machine = Equipment.objects.create(reference='E-1', name='Four', capacity=12, tasks='Frittage', maintenance_date=today + timedelta(days=7))
-        staff = StaffMember.objects.create(reference='P-1', name='Technicien', role='CFAO', contract_end_date=today + timedelta(days=7), qualification_expiry_date=today - timedelta(days=1))
-        alerts = laboratory_alerts(today)
-        self.assertEqual({alert['type'] for alert in alerts}, {'stock', 'maintenance', 'contract', 'qualification'})
-        self.assertTrue(next(alert for alert in alerts if alert['type'] == 'qualification')['overdue'])
-        self.assertEqual(next(alert for alert in alerts if alert['type'] == 'maintenance')['resource_id'], machine.pk)
-        machine.maintenance_date = today + timedelta(days=8)
-        machine.save()
-        staff.contract_end_date = None
-        staff.qualification_expiry_date = today + timedelta(days=8)
-        staff.save()
-        stock.quantity = 6
-        stock.save()
-        self.assertEqual(laboratory_alerts(today), [])
-        machine.maintenance_date = today
-        machine.save()
-        self.assertIn('aujourd’hui', laboratory_alerts(today)[0]['message'])
-
-    def test_alert_endpoint_uses_tenant_and_reports_expired_stock(self):
-        StockItem.objects.create(reference='S-1', name='Résine', quantity=10, minimum_quantity=2, received_date=date(2020, 1, 1), expiry_date=date(2020, 1, 2))
-        response = self.client.get('/api/alerts/')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data[0]['type'], 'expiry')
-        self.assertEqual(response.data[0]['section'], 'stock')
-        self.assertEqual(self.client.get('/api/alerts/', HTTP_HOST='unknown.localhost').status_code, 404)
 
     def create_order(self, impression='NUMERIQUE'):
         self.client.force_authenticate(user=self.dentist)

@@ -93,6 +93,65 @@ export default function LaboratoryIdentity() {
         {profile.updated_at && <p className="text-xs text-slate-500">Dernière mise à jour : {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Africa/Casablanca' }).format(new Date(profile.updated_at))}</p>}
         {canWrite && <button type="submit" disabled={saving} className="rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">{saving ? 'Enregistrement…' : 'Enregistrer l’identité'}</button>}
       </form>}
+      {profile && !loading && <LaboratoryStamp hasStamp={Boolean(profile.has_stamp)} version={profile.updated_at} canWrite={canWrite}
+        onChange={data => setProfile(previous => ({ ...previous, has_stamp: data.has_stamp, updated_at: data.updated_at }))} />}
     </div>}
   </details>;
+}
+
+
+function LaboratoryStamp({ hasStamp, version, canWrite, onChange }) {
+  const [preview, setPreview] = useState('');
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const input = useRef(null);
+
+  useEffect(() => {
+    if (!hasStamp) return undefined;
+    const controller = new AbortController(); let url = '';
+    api.get('laboratory-profile/stamp/', { signal: controller.signal, responseType: 'blob', feedback: false })
+      .then(({ data }) => { if (!controller.signal.aborted) { url = URL.createObjectURL(data); setPreview(url); } })
+      .catch(() => { if (!controller.signal.aborted) setPreview(''); });
+    return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
+  }, [hasStamp, version]);
+
+  async function send(method) {
+    if (busy) return;
+    if (method === 'put') {
+      if (!file) { setError('Choisissez une image PNG ou JPEG du cachet.'); return; }
+      if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 2 * 1024 * 1024) {
+        const message = 'Le cachet doit être une image PNG ou JPEG de 2 Mo maximum.'; setError(message); notify(message, 'error'); return;
+      }
+    }
+    setBusy(true); setError('');
+    try {
+      let response;
+      if (method === 'put') { const body = new FormData(); body.append('file', file); response = await api.put('laboratory-profile/stamp/', body, { feedback: false }); }
+      else response = await api.delete('laboratory-profile/stamp/', { feedback: false });
+      onChange(response.data); setFile(null); if (input.current) input.current.value = '';
+      notify(method === 'put' ? 'Cachet du laboratoire enregistré.' : 'Cachet du laboratoire retiré.');
+    } catch (cause) {
+      const message = [].concat(cause.response?.data?.file ?? []).map(value => frenchMessage(value)).join(' ') || errorMessage(cause);
+      setError(message); notify(message, 'error');
+    } finally { setBusy(false); }
+  }
+
+  return <section aria-label="Cachet et signature" className="space-y-3 border-t border-slate-100 pt-4">
+    <h3 className="font-semibold">Cachet et signature</h3>
+    <p className="text-sm text-slate-600">Image imprimée en bas des nouveaux bons de livraison, factures et avoirs. Les documents déjà émis ne changent pas.</p>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    {hasStamp ? (preview ? <img src={preview} alt="Cachet actuel du laboratoire" className="max-h-28 rounded-lg border border-slate-200 bg-white p-2" />
+      : <p role="status" className="text-sm text-slate-500">Chargement du cachet…</p>)
+      : <p className="text-sm text-slate-500">Aucun cachet enregistré.</p>}
+    {canWrite && <div className="flex flex-wrap items-end gap-3">
+      <div>
+        <label htmlFor="lab-identity-stamp" className="mb-1 block text-sm text-slate-700">Image du cachet (PNG ou JPEG, 2 Mo max)</label>
+        <input id="lab-identity-stamp" ref={input} type="file" accept="image/png,image/jpeg" disabled={busy}
+          onChange={event => { setFile(event.target.files?.[0] ?? null); setError(''); }} className="text-sm" />
+      </div>
+      <button type="button" disabled={busy || !file} onClick={() => send('put')} className="rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">{busy ? 'Envoi…' : 'Enregistrer le cachet'}</button>
+      {hasStamp && <button type="button" disabled={busy} onClick={() => send('delete')} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 disabled:opacity-50">Retirer le cachet</button>}
+    </div>}
+  </section>;
 }

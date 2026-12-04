@@ -8,23 +8,32 @@ import { Button, control, Feedback, Field } from './IntegrationUI';
 import CaseWorkspace from './CaseWorkspace';
 import PlanningResources from './PlanningResources';
 import { employeeReservations } from './planningPhases';
+import { calendarLayout } from './calendarLayout';
 import ReasonNote from './ReasonNote';
 import { supervisionNotePresets } from './technicianNotes';
 import { explainAssignment } from './planningExplain';
+import { ChartCard, HorizontalBars } from './charts/ChartKit';
+import { hoursLabel, loadRows } from './charts/chartData';
 import { isAutomatedTestCase, readShowTestCases } from './testCases';
 import { addDays, addMonths, configurePlanningTime, labDate, labDateTime, labInput, labISO, labTime, taskLabels } from './planningTime';
+
+function replanText(progress){
+  if(!progress||progress.phase==='DONE')return 'Replanification en cours…';
+  const step=progress.phase==='SYNC'?'mise à jour des commandes':'calcul des affectations';
+  return progress.total?`Replanification en cours : ${step} (${progress.done}/${progress.total}).`:`Replanification en cours : ${step}…`;
+}
 
 const roleLabels = { RECEPTION:'Réception',CAO:'CAO',FAO:'FAO / finition',QUALITE:'Qualité',EXTERNAL:'Validation externe' };
 const modes = [['calendar','Calendrier',CalendarDays],['gantt','Gantt',ChartGantt],['workload','Charge',Users],['resources','Paramètres et équipe',Settings2],['events','Historique',RefreshCw]];
 
-export default function PlanningWorkspace({ orders: allOrders, refreshOrders }) {
+export default function PlanningWorkspace({ orders: allOrders, refreshOrders, focus = null }) {
   const hiddenIds = new Set(readShowTestCases() ? [] : allOrders.filter(order => isAutomatedTestCase(order)).map(order => String(order.id)));
   const orders = allOrders.filter(order => !hiddenIds.has(String(order.id)));
   const hiddenRef = useRef(hiddenIds);
   // Kept in sync before the data effect below runs (effects run in declaration order).
   useEffect(() => { hiddenRef.current = hiddenIds; });
-  const [view,setView]=useState('calendar');const [scale,setScale]=useState('week');const [day,setDay]=useState(()=>labDate(new Date()));
-  const [filters,setFilters]=useState({employee:'',role:'',status:'',priority:'',prescription:'',workstation:''});
+  const [view,setView]=useState('calendar');const [scale,setScale]=useState(focus?.employee ? 'employee' : 'week');const [day,setDay]=useState(()=>labDate(new Date()));
+  const [filters,setFilters]=useState({employee:focus?.employee ? String(focus.employee) : '',role:'',status:'',priority:'',prescription:'',workstation:''});
   const [page,setPage]=useState(1);const [tasks,setTasks]=useState([]);const [employees,setEmployees]=useState([]);const [machines,setMachines]=useState([]);
   const [settings,setSettings]=useState(null);const [workload,setWorkload]=useState({results:[],risks:[]});const [events,setEvents]=useState([]);const [count,setCount]=useState(0);
   const [selected,setSelected]=useState(null);const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [loading,setLoading]=useState(true);const [revision,setRevision]=useState(0);
@@ -50,18 +59,28 @@ export default function PlanningWorkspace({ orders: allOrders, refreshOrders }) 
   },[revision]);
   useEffect(()=>{if(previewMode)return;const timer=setInterval(()=>setRevision(v=>v+1),15000);return()=>clearInterval(timer);},[]);
   function filter(key,value){setFilters({...filters,[key]:value});setPage(1);}
-  async function recalculate(){if(busy)return;setBusy(true);setError('');try{await request.current(api,'planning/recalculate/',{});setNotice('Replanification demandée. Les traitements Celery mettront le planning à jour ; vous pouvez actualiser le suivi.');setRevision(v=>v+1);}catch(e){setError(errorText(e));}finally{setBusy(false);}}
-  return <div className="planning-workspace space-y-5"><div className="planning-title"><div><span className="section-kicker">ORDONNANCEMENT DU LABORATOIRE</span><h1>Planning de fabrication</h1><p>Des tâches issues de vos commandes, des affectations selon les compétences et la capacité réelle.</p></div><div className="flex flex-wrap gap-2"><Button onClick={()=>{setLoading(true);setRevision(v=>v+1);}}>Actualiser</Button>{manager&&<Button disabled={busy} onClick={recalculate}><RefreshCw size={14} className="inline mr-2"/>Replanifier</Button>}</div></div>
+  const polling=useRef(null);
+  useEffect(()=>()=>clearTimeout(polling.current),[]);
+  // One laboratory replan runs in Celery; the screen follows its progress and refreshes when it ends.
+  function follow(event){
+    api.get('planning/recalculate/',{params:{event}}).then(({data})=>{
+      if(data.status==='DONE'){const r=data.progress||{};setBusy(false);setNotice(r.changed!=null?`Planning recalculé : ${r.changed} tâche(s) déplacée(s), ${r.blocked} en attente.`:'Planning recalculé.');setRevision(v=>v+1);return;}
+      if(data.status==='FAILED'){setBusy(false);setNotice('');setError('La replanification a échoué ; réessayez ou consultez les journaux du serveur.');return;}
+      setNotice(replanText(data.progress));polling.current=setTimeout(()=>follow(event),2000);
+    }).catch(e=>{setBusy(false);setError(errorText(e));});
+  }
+  async function recalculate(){if(busy)return;setBusy(true);setError('');try{const {data}=await request.current(api,'planning/recalculate/',{});if(!data?.event){setBusy(false);setNotice('Aucune commande ouverte à planifier.');return;}setNotice(replanText(null));follow(data.event);}catch(e){setError(errorText(e));setBusy(false);}}
+  return <div className="planning-workspace space-y-5"><div className="planning-title"><div><span className="section-kicker">ORDONNANCEMENT DU LABORATOIRE</span><h1>Planning de fabrication</h1><p>Des tâches issues de vos commandes, des affectations selon les compétences et la capacité réelle.</p></div><div className="flex flex-wrap gap-2"><Button onClick={()=>{setLoading(true);setRevision(v=>v+1);}}>Actualiser</Button>{manager&&<Button disabled={busy} onClick={recalculate}><RefreshCw size={14} className="inline mr-2"/>{busy?'Replanification…':'Replanifier'}</Button>}</div></div>
     <Feedback error={error} notice={notice}/>{previewMode&&<p className="planning-info">Aperçu sans base : aucune affectation réelle n’est calculée. Le module utilise PostgreSQL et les workers en mode connecté.</p>}
     <div className="planning-modes">{modes.filter(([key])=>manager||key!=='resources').map(([key,label,Icon])=><button key={key} aria-pressed={view===key} className={view===key?'active':''} onClick={()=>{setView(key);setPage(1);}}><Icon size={16}/>{label}</button>)}</div>
     {view==='resources'?<PlanningResources key={settings?'configured':'loading'} settings={settings} employees={employees} onSaved={()=>setRevision(v=>v+1)}/>:<>
       <div className="planning-toolbar"><div className="flex items-center gap-2"><button aria-label="Période précédente" onClick={()=>{setDay(scale==='month'?addMonths(day,-1):addDays(day,scale==='week'?-7:-1));setPage(1);}}><ChevronLeft size={18}/></button><input className={control} aria-label="Date du planning" type="date" value={day} onChange={e=>{setDay(e.target.value);setPage(1);}}/><button aria-label="Période suivante" onClick={()=>{setDay(scale==='month'?addMonths(day,1):addDays(day,scale==='week'?7:1));setPage(1);}}><ChevronRight size={18}/></button></div><select aria-label="Vue du calendrier" className={control} value={scale} onChange={e=>{setScale(e.target.value);setPage(1);}}><option value="day">Journée</option><option value="week">Semaine</option><option value="month">Mois</option><option value="employee">Par technicien (journée)</option><option value="order">Par commande</option></select><span className="text-xs text-slate-500">Africa/Casablanca · actualisation 15 s</span></div>
-      <div className="planning-filters">{[['employee','Employé',employees.map(e=>[String(e.id),e.name||`Collaborateur #${e.id}`])],['role','Rôle',Object.entries(roleLabels)],['workstation','Poste',Object.entries(roleLabels)],['status','Statut',Object.entries(taskLabels)],['priority','Priorité',[['1','Standard J+4'],['2','Express J+2'],['3','Critique J+1']]],['prescription','Commande',orders.map(o=>[o.id,o.patient_ref])]].map(([key,label,options])=><Field key={key} label={label}><select className={control} value={filters[key]} onChange={e=>filter(key,e.target.value)}><option value="">Tous</option>{options.map(([value,text])=><option key={value} value={value}>{text}</option>)}</select></Field>)}</div>
+      <div className="planning-filters">{[['employee','Employé',employees.map(e=>[String(e.id),e.name||`Collaborateur #${e.id}`])],['role','Poste',Object.entries(roleLabels)],['status','Statut',Object.entries(taskLabels)],['priority','Priorité',[['1','Standard J+4'],['2','Express J+2'],['3','Critique J+1']]],['prescription','Commande',orders.map(o=>[o.id,o.patient_ref])]].map(([key,label,options])=><Field key={key} label={label}><select className={control} value={filters[key]} onChange={e=>filter(key,e.target.value)}><option value="">Tous</option>{options.map(([value,text])=><option key={value} value={value}>{text}</option>)}</select></Field>)}</div>
       {workload.risks?.some(r=>r.risk!=='ON_TRACK')&&<div className="planning-risk-list" role="status">{workload.risks.filter(r=>r.risk!=='ON_TRACK').slice(0,8).map(r=><p key={r.prescription}><strong>{r.patient_ref}</strong> · {r.risk==='LATE'?'Retard prévisible':'Échéance à risque'} · {r.unscheduled} tâche(s) sans créneau · échéance {labDateTime(r.deadline)}</p>)}</div>}
       {loading&&<p role="status" className="text-sm text-slate-500">Chargement du planning…</p>}
       {view==='calendar'&&<Calendar settings={settings} tasks={tasks} employees={employees} scale={scale} start={start} end={end} onSelect={setSelected}/>}
       {view==='gantt'&&<Gantt tasks={tasks} start={start} end={end} onSelect={setSelected}/>}
-      {view==='workload'&&<Workload data={workload}/>}
+      {view==='workload'&&<Workload data={workload} onSelect={row=>{setFilters(f=>({...f,employee:String(row.id)}));setScale('employee');setView('calendar');setPage(1);}}/>}
       {view==='events'&&<section className="planning-surface"><h2>Événements du planning</h2>{events.map(e=><div key={e.id} className="planning-event"><span>{labDateTime(e.created_at)}</span><strong>{e.kind}</strong><span>{e.actor}</span><p>{e.notes}</p></div>)}{!events.length&&<p>Aucun événement disponible.</p>}</section>}
       {['calendar','gantt'].includes(view)&&<section className="planning-unscheduled"><h2>Tâches sans créneau</h2>{tasks.filter(t=>!t.planned_start&&!['COMPLETED','CANCELLED'].includes(t.status)).map(t=><button key={t.id} onClick={()=>setSelected(t)}><span>{t.patient_ref} · {t.title}</span><small>{t.blocking_reason||'En attente de planification'}</small></button>)}{!tasks.some(t=>!t.planned_start)&&<p className="text-sm text-slate-500">Aucune tâche sans créneau dans cette sélection.</p>}</section>}
       {<div className="flex justify-center items-center gap-4"><Button disabled={page===1} onClick={()=>setPage(page-1)}>Page précédente</Button><span className="text-sm text-slate-500">Page {page} · {count} résultat(s)</span><Button disabled={page*50>=count} onClick={()=>setPage(page+1)}>Page suivante</Button></div>}
@@ -85,9 +104,8 @@ function Calendar({tasks,employees,scale,start,end,onSelect:selectOriginal,setti
   const lanes=scale==='employee'?employees.map(e=>({key:String(e.id),title:e.name||`Collaborateur #${e.id}`})):days.map(d=>({key:d,title:new Date(d+'T12:00:00Z').toLocaleDateString('fr-FR',{weekday:'short',day:'numeric',month:'short'})}));
   return <div className="planning-calendar-scroll"><div className="planning-calendar" style={{'--lanes':Math.max(lanes.length,1),'--calendar-height':`${(lastHour-firstHour)*45}px`}}><div className="planning-hours"><div/>{Array.from({length:lastHour-firstHour+1},(_,i)=><span key={i}>{String(i+firstHour).padStart(2,'0')}:00</span>)}</div>{lanes.map(lane=>{
     const laneTasks=scheduled.filter(t=>scale==='employee'?String(t.assigned_employee)===lane.key&&labDate(t.planned_start)===start:labDate(t.planned_start)===lane.key);
-    const tracks=[];const positions=new Map();
-    for(const t of [...laneTasks].sort((a,b)=>Date.parse(a.planned_start)-Date.parse(b.planned_start))){let track=tracks.findIndex(end=>end<=Date.parse(t.planned_start));if(track<0){track=tracks.length;tracks.push(0);}tracks[track]=Date.parse(t.planned_end);positions.set(t.id,track);}
-    return <div className="planning-day" key={lane.key}><h3>{lane.title}</h3><div className="planning-day-grid">{laneTasks.map(t=>{const input=labInput(t.planned_start);const minutes=Number(input.slice(11,13))*60+Number(input.slice(14,16));const duration=(Date.parse(t.planned_end)-Date.parse(t.planned_start))/60000;return <button key={t.id} className={`planning-time-block status-${t.late?'late':t.status.toLowerCase()}`} style={{top:`${(minutes-firstHour*60)/minutesRange*100}%`,height:`${Math.max(duration/minutesRange*100,4)}%`,left:`${positions.get(t.id)/Math.max(tracks.length,1)*100}%`,width:`${100/Math.max(tracks.length,1)}%`}} onClick={()=>onSelect(t)} title={`${t.patient_ref} · ${t.title} · ${t.employee_name}`}><strong>{t.patient_ref} {t.locked?'🔒':''}</strong><span>{t.title}</span><small>{labTime(t.planned_start)} · {t.employee_name}</small></button>;})}</div></div>;
+    const positions=calendarLayout(laneTasks);
+    return <div className="planning-day" key={lane.key}><h3>{lane.title}</h3><div className="planning-day-grid">{laneTasks.map(t=>{const input=labInput(t.planned_start);const minutes=Number(input.slice(11,13))*60+Number(input.slice(14,16));const duration=(Date.parse(t.planned_end)-Date.parse(t.planned_start))/60000;return <button key={t.id} className={`planning-time-block status-${t.late?'late':t.status.toLowerCase()}`} style={{top:`${(minutes-firstHour*60)/minutesRange*100}%`,height:`${Math.max(duration/minutesRange*100,4)}%`,left:`${positions.get(t.id).track/positions.get(t.id).columns*100}%`,width:`${100/positions.get(t.id).columns}%`}} onClick={()=>onSelect(t)} title={`${t.patient_ref} · ${t.title} · ${t.employee_name}`}><strong>{t.patient_ref} {t.locked?'🔒':''}</strong><span>{t.title}</span><small>{labTime(t.planned_start)} · {t.employee_name}</small></button>;})}</div></div>;
   })}</div>{!scheduled.length&&<p className="planning-empty">Aucune tâche avec un créneau dans cette période. Consultez les tâches sans créneau ci-dessous.</p>}</div>;
 }
 
@@ -118,7 +136,16 @@ function Gantt({tasks,start,end,onSelect}) {
   </section>;
 }
 
-function Workload({data}) {return <section className="planning-surface"><h2>Charge de travail par collaborateur</h2><div className="overflow-x-auto"><table className="planning-workload-table"><thead><tr>{['Employé','Rôle','Charge','Temps planifié','Disponibilité'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{(data.results||[]).map(e=><tr key={e.employee}><td>{e.name}</td><td>{roleLabels[e.role]||e.role}</td><td><div className="planning-load"><i style={{width:`${Math.min(e.utilization||0,100)}%`}}/></div>{e.utilization==null?'Sans capacité':`${e.utilization} %`}</td><td>{e.planned_minutes} / {e.available_minutes} min</td><td>{e.available?(e.utilization>=100?'Saturé':'Disponible'):'Indisponible'}{e.conflicts?' · Conflit à résoudre':''}</td></tr>)}</tbody></table></div>{!data.results?.length&&<p className="text-sm text-slate-500">Aucun collaborateur configuré pour cette période.</p>}</section>;}
+function Workload({data,onSelect}) {
+  const rows=loadRows((data.results||[]).map(e=>({employee:e.employee,name:e.name,role:e.role,planned_minutes:e.planned_minutes,available_minutes:e.available_minutes})));
+  const conflicts=Object.fromEntries((data.results||[]).map(e=>[e.employee,e.conflicts]));
+  return <ChartCard title="Charge de travail par collaborateur" subtitle="Temps planifié en % de la disponibilité sur la période affichée · cliquez une personne pour son planning du jour"
+    columns={[['name','Employé'],['role','Poste'],[row=>hoursLabel(row.planned),'Planifié'],[row=>hoursLabel(row.available),'Disponible'],[row=>`${row.utilization} %`,'Charge'],[row=>conflicts[row.id]?'Conflit à résoudre':'—','Alerte']]}
+    rows={rows} rowAction={{label:row=>`Planning de ${row.name}`,onClick:onSelect}} empty={!rows.length&&'Aucun collaborateur disponible sur cette période.'}>
+    <HorizontalBars data={rows} dataKey="utilization" ariaLabel="Charge de travail par collaborateur" onSelect={onSelect}
+      tooltip={row=>({title:`${row.name} · ${row.role}`,lines:[[`${row.utilization} %`,'de charge'],[hoursLabel(row.planned),'planifiées'],[hoursLabel(row.available),'disponibles'],...(conflicts[row.id]?[[conflicts[row.id],'conflit(s) à résoudre']]:[])]})}/>
+  </ChartCard>;
+}
 
 function TaskDrawer({task,employees,machines,manager,order,onClose,onSaved}) {
   const [caseOpen, setCaseOpen] = useState(false); const caseOpener = useRef(null);

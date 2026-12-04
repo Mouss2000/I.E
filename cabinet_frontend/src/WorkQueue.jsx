@@ -6,11 +6,11 @@ import { caseStatusLabel, frenchMessage } from './api/messages';
 import { Button, control, Feedback, Field } from './IntegrationUI';
 import CaseWorkspace from './CaseWorkspace';
 import { labDateTime } from './planningTime';
-import { groupQueue, riskLabels, roleLabels, serviceLabels } from './workQueueHelpers';
+import { groupQueue, riskLabel, roleLabels, serviceLabels } from './workQueueHelpers';
 import { useTestCaseFilter } from './TestCaseToggle';
 
 export default function WorkQueue({ refreshOrders }) {
-  const [rows, setRows] = useState([]); const [query, setQuery] = useState(''); const [role, setRole] = useState('');
+  const [rows, setRows] = useState([]); const [query, setQuery] = useState(''); const [role, setRole] = useState(''); const [now] = useState(() => Date.now());
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [loading, setLoading] = useState(true); const [opening, setOpening] = useState(false);
   const [selected, setSelected] = useState(null); const opener = useRef(null); const sequence = useRef(0);
   const mounted = useRef(true);
@@ -59,7 +59,7 @@ export default function WorkQueue({ refreshOrders }) {
       {group.rows.map(row => <article key={row.id} aria-label={`Dossier ${row.patient_ref}`} className="min-w-0 space-y-3 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words font-semibold">{row.patient_ref}</h3><p className="break-words text-sm text-slate-600">{row.dentist_name}</p></div><span className="rounded-full bg-teal-50 px-3 py-1 text-xs text-teal-800">{row.current_step.stage_label}</span></div>
         <p className="text-sm font-medium">{caseStatusLabel(row)}</p>
-        <div className="flex flex-wrap items-center gap-2 text-xs"><span className={`rounded-full px-2 py-1 ${row.risk === 'LATE' ? 'bg-red-50 text-red-800' : row.risk === 'AT_RISK' ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800'}`}>{riskLabels[row.risk]}</span><span>Échéance : {labDateTime(row.deadline_at)}</span><span className="rounded-full bg-slate-100 px-2 py-1">{serviceLabels[row.delivery_service] || (row.is_fast_track ? 'Urgent' : 'Standard')}</span>{row.is_paused && <span className="text-amber-800">En pause</span>}</div>
+        <div className="flex flex-wrap items-center gap-2 text-xs"><span className={`rounded-full px-2 py-1 ${row.risk === 'LATE' ? 'bg-red-50 text-red-800' : row.risk === 'AT_RISK' ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800'}`}>{riskLabel(row.risk, row.deadline_at, now)}</span><span>Échéance : {labDateTime(row.deadline_at)}</span><span className="rounded-full bg-slate-100 px-2 py-1">{serviceLabels[row.delivery_service] || (row.is_fast_track ? 'Urgent' : 'Standard')}</span>{row.is_paused && <span className="text-amber-800">En pause</span>}</div>
         {(row.waiting_reason || row.pause_reason) && <p className="break-words text-sm text-slate-600">{frenchMessage(row.waiting_reason || row.pause_reason)}</p>}
         <Button disabled={opening} className="max-w-full whitespace-normal text-left" onClick={event => void open(row, event.currentTarget)}>{row.primary_action.label}</Button>
       </article>)}

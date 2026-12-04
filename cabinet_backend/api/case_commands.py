@@ -76,6 +76,30 @@ def change_status(order, status):
     order.status = status
 
 
+def acting_role(order, command, data, roles):
+    """Pick which of the actor's posts performs this command (Step 8.11).
+
+    `roles` is the main post first, then secondary posts. A single post, or a manager,
+    keeps today's behaviour. Otherwise the first post that owns the current step (or the
+    planning task's required post) acts, so permissions and the audit trail name it.
+    """
+    if isinstance(roles, str) or roles is None:
+        return roles
+    roles = tuple(roles)
+    if len(roles) <= 1 or 'MANAGER' in roles:
+        return roles[0] if roles else None
+    if command.startswith('planning-') and isinstance(data, dict) and data.get('task'):
+        from .planning_models import PlanningTask
+        required = PlanningTask.objects.filter(pk=data['task'], prescription=order).values_list('required_role', flat=True).first()
+        return required if required in roles else roles[0]
+    from .domain import ROLE_STAGES
+    handler_roles = (HANDLERS.get(command) or (None, None))[1]
+    for role in roles:
+        if (handler_roles is None or role in handler_roles) and order.status in ROLE_STAGES.get(role, set()):
+            return role
+    return roles[0]
+
+
 def execute_case_command(order_id, command, data, actor, role, idempotency_key):
     try:
         key = uuid.UUID(str(idempotency_key))
@@ -92,6 +116,7 @@ def execute_case_command(order_id, command, data, actor, role, idempotency_key):
                 billing_lock(clinic_id)
         # Serialize source writers while allowing planning's deferred FK checks.
         order = Prescription.objects.select_for_update(no_key=True).get(pk=order_id)
+        role = acting_role(order, command, data, role)
         prior = CaseCommandReceipt.objects.filter(pk=key).first()
         if prior:
             if prior.prescription_id != order.pk or prior.command != command or prior.payload_digest != digest:
@@ -410,7 +435,7 @@ def quote(order, data, actor, role, metadata):
     if order.delivery_service != 'NEXT_DAY' or order.invoiced_at or order.status not in {'DEMANDE_RECUE', 'ANALYSE_DEMANDE', 'PLANIFICATION'}:
         raise ValidationError('Manual J+1 quotes are accepted before production/invoicing.')
     from .pricing import price_items
-    items = list(order.clinical_items.values('material'))
+    items = list(order.clinical_items.values('material', 'function'))
     base, extra = price_items(items, 'NEXT_DAY', data.get('surcharge'))
     if extra is None:
         raise ValidationError('Provide the manual urgency surcharge.')

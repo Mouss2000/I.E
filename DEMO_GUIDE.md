@@ -460,3 +460,59 @@ Ne pas l’exécuter sur le projet de vérification : les tests réels y démarr
 - Planning : **Par technicien (journée)** ; chaque tâche affiche **Pourquoi cette affectation ?**.
 - Configuration : **Diagnostic technique** (ancien menu Opérations), éléments en échec ou en attente par défaut.
 - Bon de livraison : identification, contenu, dates, lot de traçabilité et cadres de signature.
+
+## Graphiques interactifs et historique (étape 8.9)
+
+**Où les montrer.**
+- **Tableau de bord :**
+  - cartes d’indicateurs, dont les livraisons avec mini-courbe et la tendance sur 7 jours ;
+  - « Dossiers par étape » : un clic ouvre les commandes filtrées ;
+  - « Livraisons et ponctualité », avec la période 7/30/90 jours ;
+  - « Charge de l’équipe » : un clic ouvre le planning du jour de la personne ;
+  - « Chiffre d’affaires par mois » et « Impayés par ancienneté ».
+- **Facturation :** bande d’indicateurs et les deux graphiques financiers.
+- **Planning → Charge :** barres interactives par collaborateur.
+
+Survoler une barre affiche le détail. « Voir les données » affiche le même contenu sous forme de tableau, avec des boutons utilisables au clavier.
+
+**Historique synthétique (une seule fois, données fictives).** `demo/prepare_v1_history.py` crée environ 40 dossiers `V1-HISTO-…`, répartis sur les jours ouvrés des deux mois précédents, pour deux cabinets fictifs (« V1-HISTO Cabinet Atlas » et « V1-HISTO Cabinet Rif ») :
+- tous les dossiers passent par l’API et les commandes réelles, avec une horloge simulée locale au script ;
+- environ 15 % sont livrés en retard et 3 comportent une reprise documentée ;
+- seuls les relevés passés de ces deux cabinets sont clôturés ;
+- les paiements comprennent un chèque partiel, un virement partiel et un chèque impayé annulé.
+
+Le script ne touche jamais SIMULATION Clinic, le mois en cours, MY-TEST-001, TEST-2611-01, ni les dossiers V1 ou archivés. Il refuse de s’exécuter sans le drapeau explicite et ne fait rien si l’historique existe déjà :
+
+Arrêter d’abord le planificateur en arrière-plan (sinon il replanifie l’historique sur l’horloge réelle), puis le relancer :
+
+```powershell
+docker compose -p cabinet-virtual-lab -f compose.demo.yml stop celery_beat celery_worker
+cmd /c "docker compose -p cabinet-virtual-lab -f compose.demo.yml exec -T -e GESTION_LABO_HISTORY_OK=1 backend python - < demo\prepare_v1_history.py"
+docker compose -p cabinet-virtual-lab -f compose.demo.yml start celery_worker celery_beat
+```
+
+Limites : le parcours conventionnel est utilisé pour l’historique, car les étapes machine exigent des confirmations humaines en temps réel. Les services J+1, qui demandent un devis de la comptabilité, ne figurent pas dans l’historique.
+
+
+## Personnel (étape 8.10)
+
+Connecté en **Demo Manager**, ouvrir **Personnel** dans la barre latérale (seul endroit où l’on gère l’équipe).
+
+1. Les cartes du haut donnent l’effectif, les personnes en poste maintenant, les absents et les certifications à renouveler ; un clic filtre la liste.
+2. Choisir une compétence dans « Qui peut faire cette tâche ? » : seules les personnes avec cette compétence valide restent. C’est la même règle que le planificateur.
+3. **Ouvrir la fiche** d’une personne : contrat, date d’entrée, horaires, absences, diplômes et certifications (ajout, suppression), compétences, case « Disponible pour le planning ».
+4. **Nouveau collaborateur** : prénom, nom, poste, contrat, date d’entrée, jours et horaires, compétences, diplômes. Après « Ajouter à l’équipe », la personne apparaît dans la liste et dans le planning. Le compte de connexion reste créé par l’administrateur de la plateforme.
+
+À dire pendant la présentation : les diplômes sont des fiches déclaratives, sans document stocké (protection des données). Une certification expirée affiche un avertissement et une alerte, réservés au responsable ; elle ne bloque pas le planning. Une compétence expirée, elle, est exclue par le planificateur.
+
+Le calendrier du planning répartit désormais la largeur uniquement entre les tâches qui se chevauchent : une tâche seule à son heure garde toute la colonne.
+
+
+## Équipe polyvalente et absences (étape 8.11)
+
+1. **Personnel → fiche de Demo CAD A → Postes secondaires → FAO → Enregistrer.** Connecté en Demo CAD A, son « À faire » montre maintenant aussi les tâches FAO.
+2. **Déclarer une absence** sur la fiche d’un technicien : le planning replace ses tâches non verrouillées. Les tâches verrouillées apparaissent dans « Tâches à réaffecter » ; **Voir les remplaçants** puis **Réaffecter**.
+3. Ouvrir un dossier dont la tâche est affectée à un technicien, en responsable : le démarrage demande un motif d’intervention, enregistré dans l’historique du planning.
+4. Se connecter en technicien : l’espace se limite à À faire, Mon planning et Commandes.
+
+Remettre ensuite Demo CAD A sans poste secondaire si la démonstration doit repartir de zéro.

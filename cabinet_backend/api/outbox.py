@@ -19,11 +19,17 @@ TASKS = {
     'CREDIT': 'api.tasks.generate_credit_note_pdf_task',
     'CATALOG': 'api.tasks.refresh_case_catalog_task',
 }
+# The manager's "Replanifier": one deduplicated job for the whole laboratory.
+LAB_REPLAN_TASK = 'api.tasks.replan_laboratory_task'
 
 
-def enqueue_event(order, event_type, event_key, using='default'):
+def is_lab_replan(event):
+    return event.event_type == 'PLANNING' and (event.payload or {}).get('scope') == 'LAB'
+
+
+def enqueue_event(order, event_type, event_key, using='default', payload=None):
     event, created = TaskOutbox.objects.using(using).get_or_create(
-        event_key=event_key, defaults={'event_type': event_type, 'prescription': order},
+        event_key=event_key, defaults={'event_type': event_type, 'prescription': order, 'payload': payload or {}},
     )
     if created and getattr(settings, 'OUTBOX_PUBLISH_ON_COMMIT', True):
         schema = connection.schema_name
@@ -41,7 +47,7 @@ def publish_event(schema, event_id):
             event.attempts += 1
             try:
                 current_app.send_task(
-                    TASKS[event.event_type], args=[schema, str(event.prescription_id)],
+                    LAB_REPLAN_TASK if is_lab_replan(event) else TASKS[event.event_type], args=[schema, str(event.prescription_id)],
                     kwargs={'outbox_id': str(event.pk)}, task_id=str(event.pk), retry=False, ignore_result=True,
                 )
             except Exception as exc:
@@ -50,7 +56,8 @@ def publish_event(schema, event_id):
                 logger.exception('Outbox publication failed: schema=%s event=%s', schema, event_id)
             else:
                 event.published_at = now
-                event.next_attempt_at = now + timedelta(minutes=5)
+                # A whole-lab replan may run longer; do not republish it while it still runs.
+                event.next_attempt_at = now + timedelta(minutes=20 if is_lab_replan(event) else 5)
                 event.last_error = ''
             event.save(update_fields=['attempts', 'last_error', 'published_at', 'next_attempt_at'])
             return not event.last_error

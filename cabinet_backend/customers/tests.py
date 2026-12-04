@@ -104,6 +104,11 @@ class PlatformTests(TenantTestCase):
         self.assertEqual(self.client.post('/platform/login/',
             {'name': 'Dentiste 1', 'password': self.password}, format='json').status_code, 401)
         self.login('Dentiste 1', password=response.data['temporary_password'])
+        # A temporary password only opens the "choose your password" step (owner decision, 29 Nov).
+        self.assertEqual(self.client.get('/platform/dentist/orders/').status_code, 403)
+        changed = self.client.post('/platform/me/password/', {'current_password': response.data['temporary_password'],
+                                                              'new_password': 'Sebou-7734-Medina'}, format='json')
+        self.assertEqual(changed.status_code, 200, changed.data)
         self.assertEqual(self.client.get('/platform/dentist/orders/').status_code, 200)
 
     def test_lab_creation_and_order_isolation(self):
@@ -218,3 +223,54 @@ class PlatformTests(TenantTestCase):
         self.login('Dentiste 2')
         other_res = self.client.get(f'/platform/dentist/orders/{self.tenant.schema_name}/{order_id}/attachment/{attachment_id}/')
         self.assertEqual(other_res.status_code, 404)
+
+    def test_guided_prescription_rules_and_classified_remarks(self):
+        self.login('Dentiste 1')
+        clinic = PartnerClinic.objects.create(name='Guided clinic', pickup_address='1 Rue Test', platform_dentist=self.dentist)
+
+        def order(items, remarks=None, ref='GUIDED'):
+            payload = {'laboratory_id': self.tenant.schema_name, 'patient_ref': ref, 'disinfected': True,
+                       'partner_clinic': clinic.pk, 'clinical_items': items}
+            if remarks is not None:
+                payload['dentist_remarks'] = remarks
+            return self.client.post('/platform/dentist/orders/', payload, format='json', HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
+
+        def item(tooth, function, form='Anatomique', material='Zircone'):
+            return {'tooth_number': tooth, 'function': function, 'form': form, 'shade': 'A2', 'material': material}
+
+        rejected = [
+            ([item(11, 'Facette', material='Zircone')], None, 'Choose a material allowed for Facette (tooth 11).'),
+            ([item(11, 'Inlay / Onlay', form='Pontique', material='E-Max')], None, 'Choose a form allowed for Inlay / Onlay (tooth 11).'),
+            ([item(11, 'Provisoire', material='Zircone')], None, 'Choose a material allowed for Provisoire (tooth 11).'),
+            ([item(11, 'Bridge (élément)')], None, 'A bridge needs at least two elements.'),
+            ([item(36, 'Couronne sur implant')], [{'category': 'OCCLUSION', 'text': 'Contacts légers'}],
+             'Describe the implant (system, diameter, connection) for an implant crown.'),
+        ]
+        for items, remarks, message in rejected:
+            with self.subTest(message=message):
+                response = order(items, remarks)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(message, str(response.data))
+        for remarks in [[{'category': 'COULEUR', 'text': 'x'}], [{'category': 'AUTRE', 'text': '  '}],
+                        [{'category': 'AUTRE', 'text': 'x' * 501}], [{'category': 'AUTRE', 'text': 'x'}] * 11]:
+            self.assertEqual(order([item(11, 'Couronne')], remarks).status_code, 400)
+
+        response = order([item(36, 'Couronne sur implant'), item(14, 'Bridge (élément)', material='Céramo-Métal'),
+                          item(15, 'Bridge (élément)', form='Pontique', material='Céramo-Métal'),
+                          item(11, 'Gouttière nocturne', form='Libre', material='Provisoire Résine')],
+                         [{'category': 'IMPLANT', 'text': '  Straumann BL 4.1 RC  '}, {'category': 'ESTHETIQUE', 'text': 'Translucide'}], ref='GUIDED-OK')
+        self.assertEqual(response.status_code, 201, response.data)
+        # Implant crown = material + 600 MAD supplement: 1800 + bridge 2 x 800 + resin 200.
+        self.assertEqual(response.data['total_price'], '3600.00')
+        self.assertEqual(sorted(i['base_amount'] for i in response.data['clinical_items']), ['1800.00', '200.00', '800.00', '800.00'])
+        self.assertEqual(self.client.get('/platform/pricing/').data['implant_supplement'], '600')
+        self.assertEqual(response.data['dentist_remarks'], [{'category': 'IMPLANT', 'text': 'Straumann BL 4.1 RC'},
+                                                            {'category': 'ESTHETIQUE', 'text': 'Translucide'}])
+        from django_tenants.utils import schema_context
+        from api.models import Prescription
+        with schema_context(self.tenant.schema_name):
+            stored = Prescription.objects.get(pk=response.data['id'])
+            self.assertEqual(stored.dentist_remarks[0], {'category': 'IMPLANT', 'text': 'Straumann BL 4.1 RC'})
+            self.assertEqual(stored.clinical_items.count(), 4)
+        # Without remarks the payload is accepted as before.
+        self.assertEqual(order([item(11, 'Couronne')], ref='GUIDED-PLAIN').status_code, 201)

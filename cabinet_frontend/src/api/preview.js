@@ -79,7 +79,7 @@ export async function previewAdapter(config) {
     throw new AxiosError(response.data.detail, 'ERR_BAD_REQUEST', config, null, response);
   } else if (platform) {
     if (path === 'laboratories/') data = [lab];
-    else if (path === 'pricing/') data = { materials: { Zircone: '1200', 'E-Max': '1500', 'Céramo-Métal': '800', '100% Métal': '500', 'Provisoire Résine': '200' }, express_rate: '0.30', next_day: 'MANUAL_QUOTE', currency: 'MAD' };
+    else if (path === 'pricing/') data = { materials: { Zircone: '1200', 'E-Max': '1500', 'Céramo-Métal': '800', '100% Métal': '500', 'Provisoire Résine': '200' }, implant_supplement: '600', express_rate: '0.30', next_day: 'MANUAL_QUOTE', currency: 'MAD' };
     else if (path === 'dentist/orders/') data = orders;
     else if (path === 'dentist/clinics/') data = [clinic];
     else if (path === 'overview/') data = { laboratories: [{ ...lab, order_count: orders.length, paused_count: 0, account_count: 3 }], dentist_count: 1, account_count: 3, open_tickets: 0 };

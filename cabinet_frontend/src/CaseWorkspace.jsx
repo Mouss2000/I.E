@@ -1,3 +1,4 @@
+import { caseMessageKind, designMessage, shippedMessage, whatsappLink } from './whatsapp';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api from './api/client';
 import platform from './api/platform';
@@ -7,12 +8,24 @@ import { previewMode } from './api/preview';
 import ActionDialog from './ActionDialog';
 import { Button, Feedback } from './IntegrationUI';
 import { configurePlanningTime, labDateTime, labLongDate } from './planningTime';
-import { riskLabels, serviceLabels } from './workQueueHelpers';
+import { riskLabel, serviceLabels } from './workQueueHelpers';
 import { currentTask, ownsStep, waitingText } from './caseWorkspaceHelpers';
 import { AcceptAction, ConfirmAction, PlanAction, InspectAction, DesignAction, WorkAction, ReworkAction, DentistAction, WaitingNotice } from './CaseActions';
 import { CaseDossier, CaseProblems } from './CaseDetails';
+import { remarkLabel } from './prescriptionOptions';
 
 const emptyData = { evidence: null, attachments: [], usages: [], tasks: [], queue: null, lots: [] };
+
+function DentistWhatsApp({ order }) {
+  const kind = caseMessageKind(order.status);
+  if (!kind) return null;
+  const lab = sessionStorage.getItem('tenant_name') || '';
+  const link = whatsappLink(order.clinic_phone, kind === 'shipped' ? shippedMessage(order, lab) : designMessage(order, lab));
+  const label = kind === 'shipped' ? 'Prévenir le dentiste : travail en route' : 'Demander la validation du design';
+  return link
+    ? <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-emerald-600/40 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100">{label} sur WhatsApp</a>
+    : <p className="text-xs text-slate-500">WhatsApp : aucun numéro valide pour ce cabinet (Configuration → Cabinets).</p>;
+}
 
 export default function CaseWorkspace({ order, dentist = false, refresh, onClose, returnFocus, queueEntry, focusAction }) {
   const [committed, setCommitted] = useState(null);
@@ -23,6 +36,7 @@ export default function CaseWorkspace({ order, dentist = false, refresh, onClose
   const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const [notes, setNotes] = useState(''); const [progressNotes, setProgressNotes] = useState('');
   const [pin, setPin] = useState(''); const [issuedPin, setIssuedPin] = useState(''); const [events, setEvents] = useState([]);
+  const [openedAt] = useState(() => Date.now());
   const request = useRef(retryableRequest()); const actionRegion = useRef(null); const focused = useRef(false);
   const refreshRef = useRef(refresh);
   useEffect(() => { refreshRef.current = refresh; }, [refresh]);
@@ -119,9 +133,11 @@ export default function CaseWorkspace({ order, dentist = false, refresh, onClose
     <div className="case-workspace space-y-5">
       <section aria-label="Résumé clinique" className="case-header space-y-3"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold">{current.dentist_name}</p>{dentist && <p className="text-sm text-slate-600">{current.laboratory_name}</p>}</div><Button disabled={busy} onClick={() => perform(load, 'Dossier actualisé.', false)}>Actualiser le dossier</Button></div>
         <ul className="grid gap-2 text-sm sm:grid-cols-2">{current.clinical_items?.length ? current.clinical_items.map(item => <li key={item.tooth_number}><strong>Dent {item.tooth_number}</strong> · {item.function} · {item.form} · {item.material} · {item.shade}</li>) : <li>Dent {current.tooth_number} · {current.material} · {current.shade}</li>}</ul>
+        {current.dentist_remarks?.length > 0 && <ul aria-label="Remarques du dentiste" className="space-y-1 text-sm">{current.dentist_remarks.map((remark, index) => <li key={index}><strong>{remarkLabel(remark.category)}</strong> : {remark.text}</li>)}</ul>}
         <div className="flex flex-wrap gap-2 text-xs"><span>{current.impression_type === 'PHYSIQUE' ? 'Empreinte physique' : 'Empreinte numérique'}</span><span>· {({ CFAO: 'CFAO / usinage CNC', IMPRESSION_3D: 'Impression 3D', CONVENTIONNEL: 'Fabrication conventionnelle' })[current.production_method] || 'Méthode à planifier'}</span><span className="case-chip">{serviceLabels[current.delivery_service] || (current.is_fast_track ? 'Urgent' : 'Standard')}</span><span className="case-chip">{({ COMMANDE: 'Bon de commande', SITUATION: 'Au relevé mensuel', FACTURE: 'Facturé' })[current.billing_stage] || 'Bon de commande'} · {money(current.total_price)}</span></div>
         {dentist ? <p className="text-sm">Livraison prévue : {current.delivery_date || current.deadline_at ? labLongDate(current.delivery_date || current.deadline_at) : 'à confirmer par le laboratoire'}</p>
-          : <p className="text-sm">Échéance : {labDateTime(deadline)} · <span className="case-chip">{riskLabels[risk] || (current.current_step?.kind === 'DONE' ? 'Dossier clôturé' : 'Risque en cours de calcul')}</span></p>}
+          : <p className="text-sm">Échéance : {labDateTime(deadline)} · <span className="case-chip">{riskLabel(risk, deadline, openedAt) || (current.current_step?.kind === 'DONE' ? 'Dossier clôturé' : 'Risque en cours de calcul')}</span></p>}
+        {!dentist && <DentistWhatsApp order={current} />}
         {current.is_paused && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">En pause : {frenchMessage(current.pause_reason)}</p>}
       </section>
       <nav aria-label="Étapes du dossier"><ol className="case-stepper">{current.stages?.map(stage => <li key={stage.key} data-state={stage.state} aria-current={stage.state === 'current' ? 'step' : undefined}><span>{stage.state === 'done' && <span aria-hidden="true">✓ </span>}{stage.label}{stage.state === 'done' && <span className="sr-only"> (terminée)</span>}</span>{stage.state === 'current' && <small>{caseStatusLabel(current)}</small>}</li>)}</ol></nav>

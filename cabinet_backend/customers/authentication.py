@@ -12,6 +12,9 @@ from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, Th
 from .models import LoginRateLimit, PlatformSession
 
 
+PASSWORD_CHANGE_PATHS = {'/platform/me/password/', '/platform/logout/'}
+
+
 def issue_session(account):
     token = secrets.token_urlsafe(48)
     with schema_context('public'):
@@ -38,6 +41,9 @@ class PlatformBearerAuthentication(BaseAuthentication):
         if not session:
             raise AuthenticationFailed('Session expired. Sign in again.')
         account = session.account
+        if account.must_change_password and request.path not in PASSWORD_CHANGE_PATHS:
+            # An administrator-issued password only opens the "choose your password" step.
+            raise PermissionDenied('Choisissez votre nouveau mot de passe avant de continuer.')
         if account.role in {'LAB', 'COURIER'} and (not account.laboratory_id or not account.laboratory.is_active):
             raise AuthenticationFailed('Laboratory unavailable.')
         return account, session

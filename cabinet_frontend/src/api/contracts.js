@@ -8,6 +8,12 @@ export function rowsOf(data) {
 }
 
 // Keep the original endpoint and credentials; only consume the next page number.
+// Delivered cases older than this are not loaded at start-up; Commandes > Historique complet searches them.
+export const RECENT_HISTORY_DAYS = 60;
+export function recentHistorySince(now = new Date()) {
+  return new Date(now.getTime() - RECENT_HISTORY_DAYS * 86400000).toISOString().slice(0, 10);
+}
+
 export async function allRows(client, path, params = {}, signal) {
   const rows = []; const visited = new Set();
   let page = 1;

@@ -22,6 +22,8 @@ test('assignment, dependencies and future slots explain why a task cannot start'
 });
 test('step ownership stays descriptive and external waits name the responsible actor', () => {
   assert.equal(ownsStep(order, 'CAO'), false); assert.equal(ownsStep(order, 'FAO'), true); assert.equal(ownsStep(order, 'MANAGER'), true);
+  // Step 8.11: a CAO technician who also covers FAO owns the FAO step through the server-listed posts.
+  assert.equal(ownsStep({ ...order, viewer_roles: ['CAO', 'FAO'] }, 'CAO'), true); assert.equal(ownsStep({ ...order, viewer_roles: ['CAO'] }, 'CAO'), false);
   assert.match(waitingText({ status: 'VALIDATION_CAO', current_step: { kind: 'CLINIC' } }), /En attente du dentiste/);
   assert.match(waitingText({ status: 'EN_ROUTE_LABO', current_step: { kind: 'CUSTODY' } }), /En attente du coursier/);
 });

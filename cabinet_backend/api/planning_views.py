@@ -9,13 +9,13 @@ from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from .business_views import BusinessPagination, translate_error
 from .case_serializers import actor_identity
 from .models import EmployeeProfile, Prescription, TaskOutbox
-from .permissions import LaboratoryResourcePermission, actor_role
+from .permissions import LaboratoryResourcePermission, actor_role, actor_roles
 from .planning import (DEFAULT_RULES, EXTERNAL, TZ, case_risk, configuration, deadline, employee_name,
                        employee_windows, lock_planning, lock_resources, request_replan, resources_changed)
 from .planning_models import EmployeeAvailability, EmployeeQualification, PlanningEvent, PlanningSettings, PlanningTask, EQUIPMENT_PHASES
@@ -242,8 +242,16 @@ class PlanningTaskViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         query = super().get_queryset()
         params = self.request.query_params
+        if params.get('employee') == 'me':
+            # Step 8.11 "Mon planning": the signed-in technician's own profile, never someone else's.
+            from customers.models import PlatformAccount
+            user = self.request.user
+            lookup = {'platform_account_id': user.pk} if isinstance(user, PlatformAccount) else {'user_id': user.pk}
+            mine = EmployeeProfile.objects.filter(**lookup).values_list('pk', flat=True).first()
+            if mine is None: return query.none()
+            query = query.filter(assigned_employee_id=mine)
         for key,field in [('employee','assigned_employee_id'),('prescription','prescription_id'),('status','status'),('role','required_role'),('workstation','workstation'),('priority','priority')]:
-            if params.get(key):
+            if params.get(key) and not (key == 'employee' and params[key] == 'me'):
                 try:
                     value = uuid.UUID(params[key]) if key=='prescription' else int(params[key]) if key in {'employee','priority'} else params[key]
                     query = query.filter(**{field:value})
@@ -262,7 +270,7 @@ class PlanningTaskViewSet(viewsets.ReadOnlyModelViewSet):
         if not isinstance(request.data,dict): raise ValidationError('Objet JSON requis.')
         try:
             order,result = execute_case_command(task.prescription_id,'planning-'+operation,
-                {**request.data,'task':str(task.pk)},actor_identity(request),actor_role(request),request.headers.get('Idempotency-Key'))
+                {**request.data,'task':str(task.pk)},actor_identity(request),actor_roles(request),request.headers.get('Idempotency-Key'))
         except (DjangoValidationError,ValueError,TypeError,IntegrityError) as exc: raise translate_error(exc) from exc
         task.refresh_from_db()
         return Response({'task':self.get_serializer(task).data,'result':result})
@@ -275,6 +283,17 @@ class PlanningTaskViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=True,methods=['post'])
     def lock(self,request,pk=None): return self._command(request,'lock')
+
+    @action(detail=True,methods=['get'])
+    def suggestions(self,request,pk=None):
+        """Step 8.11: read-only ranking of present people who could take this task."""
+        if actor_role(request) != 'MANAGER': raise PermissionDenied('Responsable du laboratoire requis.')
+        from .planning import reassignment_suggestions
+        task = self.get_object()
+        if task.status in {'COMPLETED','CANCELLED','IN_PROGRESS','PAUSED'} or task.resource_phase in EQUIPMENT_PHASES:
+            return Response({'task':str(task.pk),'movable':False,'results':[],
+                'reason':'Tâche commencée, terminée ou en cycle machine : elle ne peut pas changer de collaborateur.'})
+        return Response({'task':str(task.pk),'movable':True,'results':reassignment_suggestions(task)})
 
 
 class EventSerializer(serializers.ModelSerializer):
@@ -300,36 +319,48 @@ class PlanningEventViewSet(viewsets.ReadOnlyModelViewSet):
         return query
 
 
-@api_view(['POST'])
+@api_view(['GET', 'POST'])
 @permission_classes([LaboratoryResourcePermission])
 def recalculate_view(request):
+    """POST queues ONE deduplicated laboratory replan and answers at once (202); GET ?event= reads its progress."""
+    from .outbox import enqueue_event, is_lab_replan
+    from .planning import replan_progress
+    if request.method == 'GET':
+        try: event_id = uuid.UUID(request.query_params.get('event', ''))
+        except ValueError as exc: raise ValidationError({'event': 'UUID invalide.'}) from exc
+        event = TaskOutbox.objects.filter(pk=event_id).first()
+        if event is None or not is_lab_replan(event): raise ValidationError({'event': 'Replanification introuvable.'})
+        status = 'DONE' if event.processed_at else 'FAILED' if event.failed_at else 'RUNNING' if event.published_at else 'QUEUED'
+        settings = configuration()
+        return Response({'event': str(event.pk), 'status': status, 'progress': replan_progress(event.pk),
+                         'last_recalculated_at': settings.last_recalculated_at, 'revision': settings.revision,
+                         'applied_revision': settings.applied_revision})
     if actor_role(request) != 'MANAGER': raise ValidationError('Responsable du laboratoire requis.')
     try: key = uuid.UUID(request.headers.get('Idempotency-Key',''))
     except ValueError as exc: raise ValidationError('Une clé UUID Idempotency-Key est requise.') from exc
-    from .outbox import enqueue_event
-    queued=[]
-    # Backfill accepted legacy cases one source at a time; no order locks under a tenant planning lock.
-    for pk in Prescription.objects.filter(accepted=True).exclude(status='CLOTURE').order_by('pk').values_list('pk',flat=True):
-        with transaction.atomic():
-            order=Prescription.objects.select_for_update(no_key=True).get(pk=pk)
-            lock_planning()
-            event_key=f'planning:manual:{key}:{pk}'
-            prior=TaskOutbox.objects.filter(event_key=event_key).first()
-            if prior: queued.append(str(prior.pk)); continue
+    with transaction.atomic():
+        # Same lock order as source commands: one open case (outbox anchor), then the planning lock.
+        anchor = lock_resources()
+        if anchor is None:
+            return Response({'status': 'EMPTY', 'events': []}, status=200)
+        event = TaskOutbox.objects.filter(event_key=f'planning:lab:{key}').first()
+        merged = False
+        if event is None:
+            # A replan already waiting or running covers this click: repeated clicks never pile up work.
+            event = TaskOutbox.objects.filter(event_type='PLANNING', payload__scope='LAB', processed_at__isnull=True,
+                                              failed_at__isnull=True).order_by('created_at').first()
+            merged = event is not None
+        if event is None:
             configuration()
             PlanningSettings.objects.filter(pk=1).update(revision=F('revision')+1)
-            event=enqueue_event(order,'PLANNING',event_key)
-            queued.append(str(event.pk))
-    return Response({'status':'QUEUED' if queued else 'EMPTY','events':queued},status=202 if queued else 200)
+            event = enqueue_event(anchor, 'PLANNING', f'planning:lab:{key}',
+                                  payload={'scope': 'LAB', 'actor': actor_identity(request)})
+    return Response({'status': 'QUEUED', 'event': str(event.pk), 'events': [str(event.pk)], 'merged': merged}, status=202)
 
 
-@api_view(['GET'])
-@permission_classes([LaboratoryResourcePermission])
-def workload_view(request):
-    start,end=date_period(request.query_params)
-    settings=configuration()
+def employee_workload(start, end, settings, tasks):
+    """Planned attended minutes vs. availability per employee; shared by Planning and the dashboard."""
     employees=list(EmployeeProfile.objects.select_related('user','platform_account').prefetch_related('planning_availability','planning_qualifications'))
-    tasks=list(PlanningTask.objects.exclude(status__in=['COMPLETED','CANCELLED']).select_related('prescription'))
     results=[]
     for employee in employees:
         capacity=0
@@ -345,6 +376,16 @@ def workload_view(request):
             'planned_minutes':round(minutes,2),'available_minutes':round(capacity,2),
             'utilization':round(minutes/capacity*100,2) if capacity else None,'available':employee.is_available and capacity>0,
             'conflicts':sum(bool(t.blocking_reason) for t in assigned)})
+    return results
+
+
+@api_view(['GET'])
+@permission_classes([LaboratoryResourcePermission])
+def workload_view(request):
+    start,end=date_period(request.query_params)
+    settings=configuration()
+    tasks=list(PlanningTask.objects.exclude(status__in=['COMPLETED','CANCELLED']).select_related('prescription'))
+    results=employee_workload(start,end,settings,tasks)
     by_order={}
     for t in tasks: by_order.setdefault(t.prescription_id,[]).append(t)
     risks=[{'prescription':str(key),'patient_ref':values[0].prescription.patient_ref,

@@ -555,6 +555,56 @@ class PlanningTests(TenantTestCase):
         self.assertEqual(task.planned_start,NOW)
 
 
+    def test_booking_index_matches_a_full_scan(self):
+        import random
+        from .planning_phases import BookingIndex
+        rng=random.Random(7);rows=[]
+        for _ in range(300):
+            a=NOW+timedelta(minutes=rng.randint(0,5000));b=a+timedelta(minutes=rng.randint(1,600))
+            rows.append((rng.choice([1,2,None]),rng.choice([None,5]),rng.choice([1,2]),a,b,uuid.uuid4()))
+        index=BookingIndex(rows[:150]);index.extend(rows[150:])
+        self.assertEqual(list(index),rows)
+        for key,match in ((('E',1),lambda r:r[0]==1),(('M',5,2),lambda r:r[1]==5 and r[2]==2)):
+            for minute in range(0,6000,97):
+                after=NOW+timedelta(minutes=minute)
+                got=[(a,b) for a,b,_ in index.busy(key,after)]
+                self.assertEqual(got,sorted(got))
+                self.assertEqual([x for x in got if x[1]>after],sorted((r[3],r[4]) for r in rows if match(r) and r[4]>after))
+        self.assertAlmostEqual(index.load(1),sum((r[4]-r[3]).total_seconds()/60 for r in rows if r[0]==1))
+
+    def test_replanifier_queues_one_deduplicated_lab_job_with_progress(self):
+        from .outbox import LAB_REPLAN_TASK, publish_event
+        from .tasks import replan_laboratory_task
+        employee=self.employee();a,b=self.cao_case(),self.cao_case()
+        before=TaskOutbox.objects.count()
+        first=self.client.post('/api/planning/recalculate/',{},format='json',HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
+        self.assertEqual(first.status_code,202,first.data)
+        self.assertEqual(first.data['events'],[first.data['event']])
+        # A second click (new key) while the first is pending joins it: no extra work is queued.
+        again=self.client.post('/api/planning/recalculate/',{},format='json',HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
+        self.assertEqual((again.status_code,again.data['event'],again.data['merged']),(202,first.data['event'],True))
+        self.assertEqual(TaskOutbox.objects.count(),before+1)
+        status=self.client.get('/api/planning/recalculate/',{'event':first.data['event']})
+        self.assertEqual(status.data['status'],'QUEUED')
+        self.assertEqual(self.client.get('/api/planning/recalculate/',{'event':'nope'}).status_code,400)
+        TaskOutbox.objects.filter(pk=first.data['event']).update(next_attempt_at=NOW)  # model default uses the real clock
+        event=TaskOutbox.objects.get(pk=first.data['event'])
+        with patch('api.outbox.current_app') as app:
+            self.assertTrue(publish_event(self.tenant.schema_name,event.pk))
+        self.assertEqual(app.send_task.call_args.args[0],LAB_REPLAN_TASK)
+        result=replan_laboratory_task(self.tenant.schema_name,str(event.prescription_id),outbox_id=str(event.pk))
+        self.assertEqual(result['skipped_cases'],0)
+        self.assertEqual({self.task(a).assigned_employee_id,self.task(b).assigned_employee_id},{employee.pk})
+        self.assertEqual(PlanningEvent.objects.filter(kind='RECALCULATED').count(),1)
+        status=self.client.get('/api/planning/recalculate/',{'event':str(event.pk)})
+        self.assertEqual((status.data['status'],status.data['progress']['phase']),('DONE','DONE'))
+        self.assertEqual(replan_laboratory_task(self.tenant.schema_name,str(event.prescription_id),outbox_id=str(event.pk)),
+                         {'status':'ALREADY_PROCESSED'})
+        # Once done, a new click queues a new job.
+        third=self.client.post('/api/planning/recalculate/',{},format='json',HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
+        self.assertNotEqual(third.data['event'],first.data['event'])
+
+
 @override_settings(**TEST_SETTINGS)
 class PlanningConcurrencyTests(TransactionTestCase):
     def test_concurrent_cycles_cannot_claim_the_same_machine_slot(self):

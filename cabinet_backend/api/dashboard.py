@@ -3,14 +3,15 @@ from datetime import timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from django.db.models import Max, Prefetch, Sum
+from django.db.models import Count, F, Max, Prefetch, Q, Sum
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
 from .analytics import PIPELINE
-from .models import (AnalyticsRefreshState, BillingDispute, BillingPeriod, MonthlyBillingSummary,
-                     MonthlyFinancialCatalog, Prescription, ReworkCase)
+from .models import (AnalyticsRefreshState, BillingDispute, BillingPeriod, CreditNote, FinanceInvoice,
+                     MonthlyBillingSummary, MonthlyFinancialCatalog, Prescription, ReworkCase, StatementLine)
 from .payments import receivables
 from .permissions import LaboratoryResourcePermission, actor_role
 from .planning import case_risk
@@ -116,6 +117,106 @@ def dashboard_summary(request):
     data = {'as_of': now, 'timezone': 'Africa/Casablanca', 'currency': 'MAD', 'finance': finance_summary(now)}
     if actor_role(request) == 'MANAGER':
         data['operations'] = operations_summary(now)
+    response = Response(_wire(data))
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+SERIES_DAYS = {7, 30, 90}
+LOAD_DAYS = 7
+
+
+def _months_back(month, count):
+    months = [month]
+    for _ in range(count - 1):
+        previous = months[-1] - timedelta(days=1)
+        months.append(previous.replace(day=1))
+    return list(reversed(months))
+
+
+def daily_series(now, days):
+    """Per Casablanca day: orders created, delivered, delivered on time, reworks."""
+    today = timezone.localdate(now, TZ)
+    first = today - timedelta(days=days - 1)
+    start = datetime_at(first)
+    created = dict(Prescription.objects.filter(created_at__gte=start, created_at__lte=now)
+                   .annotate(day=TruncDate('created_at', tzinfo=TZ)).values('day').annotate(n=Count('pk')).values_list('day', 'n'))
+    reworks = dict(ReworkCase.objects.filter(created_at__gte=start, created_at__lte=now)
+                   .annotate(day=TruncDate('created_at', tzinfo=TZ)).values('day').annotate(n=Count('pk')).values_list('day', 'n'))
+    delivered, on_time = {}, {}
+    for delivered_at, delivery_date, deadline_at in (Prescription.objects
+            .filter(delivered_at__gte=start, delivered_at__lte=now)
+            .values_list('delivered_at', 'delivery_date', 'deadline_at')):
+        day = timezone.localdate(delivered_at, TZ)
+        delivered[day] = delivered.get(day, 0) + 1
+        if delivery_date:
+            punctual = day <= delivery_date
+        else:
+            punctual = deadline_at is not None and delivered_at <= deadline_at
+        on_time[day] = on_time.get(day, 0) + punctual
+    rows = []
+    for offset in range(days):
+        day = first + timedelta(days=offset)
+        rows.append({'date': day.isoformat(), 'orders_created': created.get(day, 0),
+                     'orders_delivered': delivered.get(day, 0), 'delivered_on_time': on_time.get(day, 0),
+                     'reworks': reworks.get(day, 0)})
+    return rows
+
+
+def datetime_at(day):
+    from datetime import datetime, time
+    return datetime.combine(day, time.min, tzinfo=TZ)
+
+
+def monthly_revenue(now, months=6):
+    """Delivery-month revenue from statement lines (excluded lines left out), with invoices and credits."""
+    month = timezone.localdate(now, TZ).replace(day=1)
+    keys = _months_back(month, months)
+    billed = {row['period__month']: row['total'] or ZERO for row in (StatementLine.objects
+        .filter(period__month__in=keys, excluded=False).values('period__month')
+        .annotate(total=Sum(F('base_amount') + F('express_surcharge'))))}
+    invoiced = {row['period__month']: row['total'] or ZERO for row in (FinanceInvoice.objects
+        .filter(period__month__in=keys).values('period__month').annotate(total=Sum('total_amount')))}
+    credited = {row['invoice__period__month']: row['total'] or ZERO for row in (CreditNote.objects
+        .filter(invoice__period__month__in=keys).values('invoice__period__month').annotate(total=Sum('amount')))}
+    return [{'month': key.isoformat()[:7], 'billed': billed.get(key, ZERO), 'invoiced': invoiced.get(key, ZERO),
+             'net_invoiced': invoiced.get(key, ZERO) - credited.get(key, ZERO)} for key in keys]
+
+
+def aging_totals(now):
+    rows = receivables(today=timezone.localdate(now, TZ))
+    keys = ['0_30', '31_60', '61_90', '90_plus']
+    return {'not_due': sum((row['not_due'] for row in rows), ZERO),
+            **{key: sum((row['buckets'][key] for row in rows), ZERO) for key in keys}}
+
+
+def team_load(now):
+    from .planning_views import employee_workload
+    start = datetime_at(timezone.localdate(now, TZ))
+    end = start + timedelta(days=LOAD_DAYS)
+    tasks = list(PlanningTask.objects.exclude(status__in=['COMPLETED', 'CANCELLED']).select_related('prescription'))
+    # Read-only: never create missing settings from a dashboard read.
+    rows = employee_workload(start, end, PlanningSettings.objects.filter(pk=1).first() or PlanningSettings(), tasks)
+    return [{'employee': row['employee'], 'name': row['name'], 'role': row['role'],
+             'planned_minutes': row['planned_minutes'], 'available_minutes': row['available_minutes']}
+            for row in rows if row['available']]
+
+
+@api_view(['GET'])
+@permission_classes([DashboardPermission])
+def dashboard_series(request):
+    try:
+        days = int(request.query_params.get('days', 30))
+    except (TypeError, ValueError):
+        days = 0
+    if days not in SERIES_DAYS:
+        return Response({'detail': 'Choose a period of 7, 30 or 90 days.'}, status=400)
+    now = timezone.now()
+    data = {'as_of': now, 'timezone': 'Africa/Casablanca', 'currency': 'MAD', 'days': days,
+            'monthly_revenue': monthly_revenue(now), 'aging': aging_totals(now)}
+    if actor_role(request) == 'MANAGER':
+        data.update(daily=daily_series(now, days), team_load=team_load(now), load_days=LOAD_DAYS,
+                    stages=operations_summary(now)['stages'])
     response = Response(_wire(data))
     response['Cache-Control'] = 'no-store'
     return response

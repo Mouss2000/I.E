@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react';
 import { ArrowRight, Pause, Search } from 'lucide-react';
-import { completed } from './api/contracts';
+import api from './api/client';
+import { completed, errorText, RECENT_HISTORY_DAYS, rowsOf } from './api/contracts';
 import { caseStatusLabel, frenchMessage } from './api/messages';
-import { Paged } from './IntegrationUI';
+import { Button, Feedback, Paged } from './IntegrationUI';
 import CaseWorkspace from './CaseWorkspace';
 import { useTestCaseFilter } from './TestCaseToggle';
 
@@ -24,15 +25,42 @@ function OrderSummary({ order, onOpen }) {
   </article>;
 }
 
-export function OrderManagement({ orders, refresh }) {
+// Older delivered cases are not loaded at start-up (App.jsx); they are searched here, page by page, on the server.
+function CaseHistory({ onOpen }) {
+  const [query, setQuery] = useState(''); const [rows, setRows] = useState(null); const [next, setNext] = useState(null);
+  const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  async function load(page) {
+    setBusy(true); setError('');
+    try {
+      const { data } = await api.get('prescriptions/', { params: { scope: 'archived', search: query.trim() || undefined, page, page_size: 20 } });
+      const list = rowsOf(data);
+      setRows(old => page === 1 ? list : [...(old || []), ...list]); setNext(data?.next ? page + 1 : null);
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  return <section aria-label="Historique complet" className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-4">
+    <div><h2 className="text-sm font-semibold">Historique complet</h2><p className="mt-1 text-xs text-slate-500">Les dossiers livrés depuis plus de {RECENT_HISTORY_DAYS} jours ne sont pas chargés à l’ouverture ; recherchez-les ici (référence patient, dentiste ou cabinet).</p></div>
+    <form className="flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); void load(1); }}>
+      <input aria-label="Rechercher dans l’historique" value={query} onChange={event => setQuery(event.target.value)} placeholder="Laisser vide pour les plus récents…" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm" />
+      <Button type="submit" disabled={busy}>Rechercher dans l’historique</Button>
+    </form>
+    <Feedback error={error} />
+    {rows && (rows.length ? <div className="grid gap-4 xl:grid-cols-2">{rows.map(order => <OrderSummary key={order.id} order={order} onOpen={event => onOpen(event, order)} />)}</div>
+      : <p className="py-6 text-center text-sm text-slate-500">Aucun dossier livré ne correspond.</p>)}
+    {next && <Button disabled={busy} onClick={() => void load(next)}>Charger plus</Button>}
+  </section>;
+}
+
+export function OrderManagement({ orders, refresh, focus = null }) {
   const [selectedId, setSelectedId] = useState(null); const opener = useRef(null);
-  const [query, setQuery] = useState('');
-  const selected = orders.find(order => order.id === selectedId);
+  const [historyCase, setHistoryCase] = useState(null);
+  const [query, setQuery] = useState(''); const [stage, setStage] = useState(focus?.stage ? { key: focus.stage, label: focus.stageLabel || focus.stage } : null);
+  const selected = orders.find(order => order.id === selectedId) || (historyCase?.id === selectedId ? historyCase : undefined);
   const { visible, toggle } = useTestCaseFilter(orders);
-  const filtered = visible.filter(order => `${order.patient_ref} ${order.dentist_name}`.toLowerCase().includes(query.toLowerCase()));
-  return <div className="space-y-6"><div><p className="text-xs uppercase tracking-widest text-teal-700">Gestion</p><h1 className="mt-2 text-2xl font-semibold">Commandes</h1><p className="mt-2 text-sm text-slate-500">Ouvrez un dossier pour voir l’action attendue et son parcours.</p>{toggle}</div>
+  const filtered = visible.filter(order => !stage || order.current_step?.stage === stage.key).filter(order => `${order.patient_ref} ${order.dentist_name}`.toLowerCase().includes(query.toLowerCase()));
+  return <div className="space-y-6"><div><p className="text-xs uppercase tracking-widest text-teal-700">Gestion</p><h1 className="mt-2 text-2xl font-semibold">Commandes</h1><p className="mt-2 text-sm text-slate-500">Ouvrez un dossier pour voir l’action attendue et son parcours.</p>{toggle}{stage && <p className="mt-2 flex flex-wrap items-center gap-2 text-sm"><span className="rounded-full bg-teal-50 px-3 py-1 text-teal-900">Étape : {stage.label} · {filtered.length} dossier(s)</span><button type="button" className="text-teal-800 underline" onClick={() => setStage(null)}>Retirer le filtre</button></p>}</div>
     <div className="relative"><Search className="absolute left-3 top-3 h-4 w-4 text-slate-500" /><input aria-label="Rechercher dans la gestion des commandes" value={query} onChange={event => setQuery(event.target.value)} placeholder="Référence ou nom du client…" className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm" /></div>
     <div className="grid items-start gap-6 xl:grid-cols-2">{[false, true].map(accepted => <section key={String(accepted)} aria-label={accepted ? 'Commandes acceptées' : 'Commandes reçues'} className="rounded-2xl border border-slate-200 bg-slate-50 p-4"><h2 className="mb-4 flex justify-between text-sm font-semibold">{accepted ? 'Commandes acceptées' : 'Commandes reçues'}<span className="rounded-full bg-slate-100 px-2 text-slate-500">{filtered.filter(order => order.accepted === accepted).length}</span></h2><div className="space-y-4"><Paged rows={filtered.filter(order => order.accepted === accepted)}>{pageRows => pageRows.map(order => <OrderSummary key={order.id} order={order} onOpen={event => { opener.current = event.currentTarget; setSelectedId(order.id); }} />)}</Paged>{!filtered.some(order => order.accepted === accepted) && <p className="py-10 text-center text-sm text-slate-500">{accepted ? 'Aucune commande acceptée.' : 'Aucune nouvelle demande.'}</p>}</div></section>)}</div>
+    <CaseHistory onOpen={(event, order) => { opener.current = event.currentTarget; setHistoryCase(order); setSelectedId(order.id); }} />
     {selected && <CaseWorkspace key={selected.id} order={selected} refresh={refresh} returnFocus={opener} onClose={() => setSelectedId(null)} />}
   </div>;
 }

@@ -11,8 +11,8 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && groupadd --system worker \
     && useradd --system --gid worker --create-home worker \
     && mkdir -p /app/celerybeat \
-    && mkdir -p /demo \
-    && chown worker:worker /app/celerybeat /demo
+    && mkdir -p /demo /runtime /media /host-runtime \
+    && chown worker:worker /app/celerybeat /demo /runtime /media /host-runtime
 
 COPY --chown=worker:worker . .
 

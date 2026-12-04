@@ -1,5 +1,105 @@
 # Application regression results
 
+## Legacy configuration screen removed - 2 December 2026
+
+Removed the old configuration screen (`LabConfiguration.jsx`) and its models StaffMember, Equipment and StockItem: API routes `/api/staff/`, `/api/equipment/`, `/api/stock/`, serializers, view sets and their alerts (contract, qualification, maintenance, expired stock). Migration 0030 drops the three tables, which were empty in every laboratory (oasis, ainsebaa, anoual, simlab). Alerts are now: stock threshold (manager, FAO, reception) and certifications (manager). Backups taken first. Backend 269 passed (6 legacy tests removed), unit 52, lint clean, build OK, mocked Playwright 108/109 (the dentist PIN test failed once under load and passed 3/3 alone).
+
+## Duplicate staff entry removed - 2 December 2026
+
+Owner report: staff could be managed from two places. Configuration no longer has a Personnel tab (it opens on Parc Machine); staff is managed only from the sidebar **Personnel**. The unused legacy form ("Identifiant du collaborateur") was deleted. Frontend unit 52 passed, lint clean, mocked Playwright 109 passed (one test replaced: Configuration has no Personnel tab).
+
+## Fix round and local real application - 29 November 2026
+
+Nine fixes: alerts by post; no stock prices (field, MAD values, valuation alert); login account link in Personnel; replan wait in the sheet; Réapprovisionner and Seuil explanation; "Retard prévu" before the deadline; single Poste filter; corrected menu text; demo admin in the demo seed. Real application on this PC (compose.prod.yml, Windows PostgreSQL 18, three fictional labs, own password change).
+
+| Check | Result |
+| --- | --- |
+| Django `api customers` | 273 passed (656 s); after the later pending-flag correction, 42 focused tests passed |
+| Frontend unit / lint | 52 passed / only the permitted `App.jsx` warning |
+| Mocked Playwright | 108 passed; the 11 Personnel/team/fix tests passed again after the correction |
+| Live Playwright | 15 of 16 within the 90 s limit; the 16th passed with a 300 s limit (1.7 min) |
+| Real application | 40/40 account logins; alerts by post and Personnel checked read-only; backups taken before rebuild |
+
+Known limitation: with about 150 open cases (1,066 open tasks) on the verification copy, one replan takes about 6 seconds and workflow commands wait for it. The verification data keeps growing with each live run, which caused the timeout above.
+
+## Step 8.11 Secondary posts, simple technician view and reassignment - 28 November 2026
+
+Owner decisions: specialty = post; when someone is absent, reassign first, manager intervention only as a fallback with a reason; a simple technician view.
+
+| Item | Outcome |
+| --- | --- |
+| Secondary posts | `EmployeeProfile.secondary_roles` (migration 0029), validated to Réception/CAO/FAO/Qualité without the main post. `actor_roles()` = main post + secondary posts of the linked profile. Commands pick the post that owns the step (`acting_role`), so permissions and audit name the post used. Work queue, task operation, planner eligibility (`qualified`, `candidate_slot`) and the case screen (`viewer_roles`) accept any post. |
+| Reassignment | Manager-only, read-only `GET planning/tasks/<id>/suggestions/` ranks present people with the planner's own policy (secondary posts included, current assignee excluded). Personnel shows each person's tasks to reassign (absent, unavailable or in conflict) with one-click **Réaffecter** (existing assign command) and **Déclarer une absence**, which triggers the normal replan. |
+| Manager intervention | Starting a task assigned to a technician requires a reason in the case screen; the backend records a `MANAGER_INTERVENTION` planning event with it. Not enforced server-side, so existing scripts and tests keep working. |
+| Technician view | Réception/CAO/FAO/Qualité see only À faire, **Mon planning** (`planning/tasks/?employee=me`, 7 days) and Commandes, plus Stocks et lots for FAO and Réception. |
+
+| Check | Result |
+| --- | --- |
+| Django `api customers` (verification) | **265 passed** (8 new + the work-queue suite re-run through the subclass), 693 s; `makemigrations --check` clean |
+| Frontend unit | 52 passed |
+| Lint / build | Only the permitted `App.jsx` warning / OK |
+| Mocked Playwright | **105 passed** (3 new; 4 updated: intervention reason in two start tests, the "Poste principal" label, technicians no longer have Configuration) |
+| Live Playwright (verification) | **16 passed** |
+| Real API on verification | Demo CAD A + FAO: queue 42 to 99 rows (57 FAO), `employee=me` 200, restored to 42 |
+| Main demo read-only smoke (1440/390, manager + technician) | 18/18, no writes, screenshots inspected; wording fixed afterwards (« À faire », not « Mes tâches ») |
+
+Main demo: dump `C:/Users/SetupGame/GestionLabo-snapshots/` `*-before-8.11/demo-before-8.11.dump` (4,169,271 bytes, 547 TOC entries), file snapshot `20261128-193931-before-8.11`. Rebuilt; 0029 applied. MY-TEST-001 and TEST-2611-01 unchanged; no November period closed. Nothing committed.
+
+## Step 8.10 Personnel tab and planning calendar fix - 27 November 2026
+
+| Item | Outcome |
+| --- | --- |
+| Calendar width | Done. `src/calendarLayout.js`: tasks share width only within their own overlap group (3 unit tests). A lone task keeps the full column (checked on the main demo: TEST-2611-01 at 06:00). |
+| History clock | Done. Root cause: `celery_beat` republishes pending outbox events every 60 s and `celery_worker` re-planned `V1-HISTO` tasks on the real clock (75 tasks on 27 Nov, 18 on 28 Nov). `prepare_v1_history.py` now drains its own events in-process under the patched clock, refuses to finish if a history task lands in the current month, and documents stopping beat/worker during the run. The script was **not rerun**. The existing wrong slots stay until the owner approves a restore. |
+| Personnel backend | Done. `EmployeeCertification` (migration 0028, record only, no file). Manager-only `GET /api/personnel/`, `POST /api/personnel/onboard/` (atomic) and `/api/personnel/certifications/`. Certification alerts are manager only. Warning only: the planner keeps its `valid_until` rule. |
+| Personnel frontend | Done. Sidebar **Personnel** (manager only) and Configuration → Personnel: KPIs, search, "Qui peut faire cette tâche ?", presence filter, employee sheet (certifications, skills, availability), one-step **Nouveau collaborateur**. The duplicate Personnel tab in Stocks et lots was removed. Dialogs are rendered in a portal after visual review (they were clipped by the page transform). |
+
+| Check | Result |
+| --- | --- |
+| Django `api customers` (verification) | **245 passed** (6 new), 603 s; `makemigrations --check` clean |
+| Frontend unit | 51 passed |
+| Lint / build | Only the permitted `App.jsx:67` warning / OK |
+| Mocked Playwright | **102 passed** (5 new 8.10 tests; resource-tabs test updated). 8.10 tests rerun after the portal change: 5 passed |
+| Live Playwright (verification) | **16 passed** |
+| Real API on verification | Onboarding 201; expired certification `EXPIREE`; manager alerts 2; CAO gets 403 and no certification alert |
+| Demo script tests | 12 passed |
+| Main demo read-only smoke (1440/390) | 16/16, no writes after login, screenshots inspected |
+
+Main demo: database dump `C:/Users/SetupGame/GestionLabo-snapshots/20261127-215021-before-8.10/demo-before-8.10.dump` (4,162,402 bytes, 538 TOC entries), file snapshot `20261127-215034-before-8.10` (306 files). Rebuilt; 0028 applied. MY-TEST-001 and TEST-2611-01 unchanged (CLOTURE, 1500.00); no November period closed. Verification stopped (volumes kept). Nothing committed.
+
+## Step 8.9 interactive charts and synthetic history - 27 November 2026
+
+| Sub-step | Outcome |
+| --- | --- |
+| 8.9a backend | Done: `GET /api/dashboard/series/?days=7\|30\|90`, read-only and `no-store`. Blocks: daily, monthly_revenue, aging, team_load (next 7 days) and stages. Workload extracted into one shared `employee_workload` (Planning → Charge and the dashboard). No migration. |
+| 8.9b chart foundation | Done: `recharts` **3.10.1** (MIT, July 2026) plus `react-is` 19.3.0, pinned and bundled. `src/charts/`: KPI cards with 7-day trend and sparkline, chart cards with "Voir les données" tables and keyboard row actions, French tooltips, `prefers-reduced-motion`. The teal ordinal ramp was validated with the dataviz script (all checks pass). There are no dual axes. |
+| 8.9c Tableau de bord | Done. KPI cards; "Dossiers par étape" (horizontal bars, click opens Commandes filtered by stage); "Livraisons et ponctualité" (area, 7/30/90 days); "Charge de l'équipe" (click opens the technician's day planning); revenue per month; aging donut. |
+| 8.9d Facturation | Done. KPI strip (invoiced this month by issue date, invoices issued, received, still to collect, over 60 days); revenue per month (click sets the "Commandes livrées" month); aging donut (click focuses the Impayés panel). |
+| 8.9e Planning → Charge | Done: interactive bars with direct "n %" labels; click switches to "Par technicien (journée)" filtered on that person; the table moved under "Voir les données". |
+| 8.9f synthetic history | Done. `demo/prepare_v1_history.py`: explicit flag, idempotent, guarded, 4 stdlib tests. Rehearsed on verification (1,165 s), then run on main (202 s) after a pg_dump (`before-8.9/demo-before-8.9-history.dump`, 3,742,739 bytes, 538 TOC entries). Result: 39 cases over Sep–Oct 2026, 6 late, 3 documented reworks; 4 invoices; 3 payments, including one bounced cheque reversed. |
+
+**Deviations:**
+- The history uses the conventional route, because machine steps need real-time human acknowledgements.
+- J+1 cases are omitted from the history, because their quote requires a COMPTABILITE account, which the demo does not have.
+
+**Defects found during visual review and fixed:**
+- Clipped stage labels: the stage chart now uses horizontal bars.
+- Zero-value bars were invisible: `minPointSize` and value labels added.
+- The "Livré ce mois" KPI actually showed invoices issued this month: renamed "Facturé ce mois (émission)".
+- Month ticks overlapped at 390px.
+
+**Time zone:** the installed tz database gives Africa/Casablanca UTC+0 in November 2026, so the day-bucketing test derives the expected day from the same zone instead of hardcoding +1.
+
+| Check | Result |
+| --- | --- |
+| Django `api customers` | **239 passed** (4 new series tests), 611 s |
+| Frontend unit | **44 passed** (new chartData tests) |
+| Lint / build | Only the permitted App.jsx warning; built. The bundle grew with Recharts, under the existing advisory. |
+| Mocked Playwright | **97 passed** (3 new chart tests). Changed deliberately: the planning workload test reads the rounded "11 %" from the data table, and the accounting dashboard test checks KPIs and charts instead of the removed "Finances" panel. |
+| Live Playwright | **16 passed**. Two tests were updated for the same deliberate UI changes (load table under "Voir les données"; charts instead of the "Finances" heading). |
+| Main smoke (1440/390, read-only) | **14/14** after the fixes, screenshots inspected |
+| Protected data | MY-TEST-001 and TEST-2611-01 unchanged; no SIMULATION Clinic period closed |
+
 ## UX Step 8.8 presentation readiness - 26/27 November 2026
 
 Implements the owner's 21 remarks from the 26 Nov manual end-to-end test (TEST-2611-01) and the three owner requests, with the four approved demo-data decisions. Nothing committed.
@@ -691,3 +791,85 @@ These failures prevent declaring the full application verified. Several traces d
 - This November4 snapshot is historical; current verification and remaining limits are recorded above and in `ROADMAP.md`.
 - Next: adapt regression fixtures/contracts, investigate reset/session case, finish frontend integration, rerun full suite and perform browser/live-worker checks.
 - This report is local and uncommitted; no new push performed during testing.
+
+## 2 Dec 2026 — Step 5 WhatsApp messages
+- Frontend lint: only the permitted App.jsx warning. Unit: 56/56. Mocked Playwright: 113/113 (4 new WhatsApp tests).
+- Backend (verification stack): 271 tests OK (new `test_case_carries_the_practice_phone_for_whatsapp_messages`).
+- Real app (compose.prod.yml) rebuilt; services healthy; no new migrations.
+
+
+### 3 Dec 2026 - Gap #8 done: supplier material lot number (traceability)
+- `ProductionLot.supplier_lot` (migration 0032), entered in LotPanel (case) and InventoryWorkspace; shown in the lot lists and in the delivery note traceability table (Lot de production / Matériau / N° lot fournisseur / Machine).
+- Tests: backend 271/271 OK, makemigrations --check clean; frontend lint OK, unit 56/56, browser 113/113.
+- Backup: gestion_labo-20261203-2211-before-supplier-lot.dump; real app rebuilt, 0032 applied to public/oasis/ainsebaa/anoual.
+- Remaining gaps: #7 stamp/signature, #6 Excel export, #9 guided prescription form, #4 implants (price in MAD needed).
+
+
+### 3 Dec 2026 - Gap #7 done: lab stamp / signature on documents
+- `LaboratoryProfile.stamp_storage_name` (migration 0033), endpoint `/api/laboratory-profile/stamp/` (GET manager+accounting, PUT/DELETE manager). PNG/JPEG max 2 MB, re-encoded server-side to PNG (max 800 px), private storage only; old file deleted after commit. Profile exposes `has_stamp`.
+- `pdf_document` prints "Cachet et signature du laboratoire" + the image (bottom right) on every new delivery note, invoice and credit note; issued documents unchanged.
+- UI: Configuration > Identité du laboratoire > "Cachet et signature" (upload, preview, replace, remove; read-only for accounting).
+- Tests: backend 273/273 OK, makemigrations --check clean; frontend lint OK, unit OK, browser 114/114.
+- Backup: gestion_labo-20261203-2232-before-lab-stamp.dump; real app rebuilt, 0033 applied to public/oasis/ainsebaa/anoual.
+- Remaining gaps: #6 Excel export, #9 guided prescription form, #4 implants (price in MAD needed).
+
+
+### 3 Dec 2026 - Gap #6 done: Excel export (cases / invoices / payments)
+- `api/excel_export.py`: GET `/api/exports/excel/[?month=YYYY-MM]` (MANAGER + COMPTABILITE only). One .xlsx, three sheets Cas / Factures / Paiements; bold frozen header, autofilter, real dates and 2-decimal numbers. Written with the standard library (zipfile + XML), no new dependency; text is always an inline string (no formula injection). Validated with openpyxl locally. Month filter: cases by received date, invoices by period month, payments by received date.
+- UI: Facturation > "Export Excel" panel (optional month, "Télécharger le fichier Excel").
+- Tests: `test_excel_export.py` 3/3 (full run 276: only these 2 role-test errors from a duplicate test login key, fixed and re-run OK); no migration; frontend unit 56/56, browser 115/115.
+- Backup: gestion_labo-20261203-2250-before-excel-export.dump; real app rebuilt, healthy, API returns 401 without login.
+- Remaining gaps: #9 guided prescription form, #4 implants (price in MAD needed).
+
+
+### 3 Dec 2026 - Gap #9 done: guided prescription form
+- Work type per tooth ("Type de travail", was "Fonction") limits forms and materials and shows a hint: Couronne, Bridge (élément), Inlay / Onlay, Facette (E-Max), Couronne sur implant, Provisoire (résine); "Autre…" stays free text. Single allowed values are filled in automatically.
+- Mandatory rules: bridge needs 2+ elements; implant crown needs an "Implant" remark (system, diameter, connection).
+- `Prescription.dentist_remarks` (migration 0034): up to 10 remarks classified by type (Teinte et esthétique, Occlusion et contacts, Préparation et limites, Implant, Autre), immutable after creation, shown in the lab case dialog.
+- Live checklist "Avant l’envoi, il manque : …" / "Prescription complète".
+- Server enforces the same rules (`api/prescription_rules.py`, mirrored in `src/prescriptionOptions.js`); French messages added.
+- Tests: backend 277/277, makemigrations clean; unit 58/58 (new prescriptionOptions.test.js); browser 117/117 (2 new guided tests; label renamed in live spec too).
+- Backup: gestion_labo-20261203-2318-before-guided-prescription.dump; real app rebuilt, 0034 applied to public/oasis/ainsebaa/anoual.
+- Remaining gap: #4 implants (price in MAD needed). Then: practice phone numbers, presentation data (item 11), push/commit on request.
+
+
+### 3 Dec 2026 - Gap #4 done: implant crown supplement
+- No published Moroccan lab tariff found; estimate from 2026 clinic prices (implant crown 3 000-4 000 DH patient vs zircone crown ~2 500 DH; lab ~40-50% of patient price). Owner chose a fixed +600 MAD supplement.
+- `api/pricing.py`: IMPLANT_SUPPLEMENT = 600 added to the item base for work type "Couronne sur implant" (zircone 1 800, E-Max 2 100, céramo-métal 1 400, métal 1 100); express +30% on the total; J+1 manual quote keeps it (quote now reads function too). `/platform/pricing/` exposes implant_supplement. Existing case prices unchanged.
+- Dentist form: material options show the implant price; estimate shows "(dont supplément implant …)".
+- Tests: backend 278/278 (pricing unit test + guided order total 3 600), no migration; unit 59/59; browser 117/117.
+- Backup: gestion_labo-20261203-2342-before-implant-supplement.dump; real app rebuilt, healthy.
+- All technician gaps (#1-#9) done. Next on request: practice phone numbers, presentation data (item 11), push/commit.
+
+
+### 4 Dec 2026 - Practice phone made optional (to-do item 6, owner choice)
+- Owner choice: leave practice phones empty, fill a mobile only when needed, remove it afterwards. Payment terms kept 30/45/60 (realistic aging).
+- `PartnerClinic.contact_phone` optional (migration 0035); API checks format when filled (9-15 digits, digits/spaces/+().-), empty clears it. Cabinets form: field optional with hint "Videz le champ pour le retirer". Courier list hides an empty phone. WhatsApp buttons appear only when a valid number exists. seed_production now creates practices without phone (existing rows untouched by get_or_create).
+- Real app: the 9 fake landlines cleared through the API as each lab manager; on oasis practice 1 tested fill (200), invalid "abc" (400), clear (200). All 9 empty after rebuild.
+- Tests: backend 278/278; unit 59/59; browser 118/118 (new fill -> WhatsApp link -> clear test).
+- Backups: gestion_labo-20261204-0005-before-optional-phone.dump, gestion_labo-20261204-0006-phones-cleared.dump.
+- To add a number later: Configuration > Cabinets > Modifier > Téléphone (e.g. your own mobile for the defense), clear it after.
+
+
+### 4 Dec 2026 - Planning load test (BEFORE), throwaway verification stack only
+- Owner chose B (load test first) and approved direct inserts in the throwaway copy only. Tenant "loadtest" (8 technicians, 4 machines) in the verification DB cabinet_demo; script in the session scratchpad (planning_load.py); real app untouched.
+- One full replan (`recalculate()`): 100 cases / 758 open tasks 2.35 s; 250 / 1 902 tasks 6.9 s; 500 / 3 806 tasks 24.0 s; 700 / 5 313 tasks refused ("Planning trop volumineux", cap 5 000 tasks). Time grows faster than linear (2x tasks -> ~3.5x time).
+- Replanifier click at 100 cases: HTTP answered after 203 s (100 jobs queued, 99 full replans by Celery; the request loop waits on the planning lock held by Celery). Browser would time out.
+- Causes: (1) button queues one job per case and each job replans the whole lab; (2) slot search re-scans/sorts all bookings per technician x day x window; score also scans all bookings; (3) one DB write per task; (4) hard cap 5 000 tasks.
+- Proposed fix (awaiting owner go): one "replan lab" Celery job (deduplicated), instant 202 + progress status; indexed per-resource booking lists; bulk writes; detailed planning only inside the horizon. Then re-measure (AFTER) with the same script and sizes.
+
+
+### 4 Dec 2026 - Replanifier: one laboratory job + faster planner
+- Backend 280/280 (2 new: booking index equals a full scan; one deduplicated lab job with progress), no migration. Frontend unit 59/59, lint OK, build OK, browser 119/119 (1 new).
+- Load test on the throwaway verification stack (same seed): replan 100/250/500 cases 2.35/6.9/24.0 s -> 0.63/1.83/4.92 s; 700 cases (5 313 tasks) refused -> 6.52 s. Click at 100 cases: answer 203 s -> 0.17 s, all done 4.2 s (1 replan instead of 99). Click at 700 cases: answer 0.16 s, all done 28.2 s.
+- Deployed to the real app after backup gestion_labo-20261204-1507-before-replan-fix.dump.
+
+
+### 4 Dec 2026 - Start-up loads open + recent cases; history searched on the server
+- Backend 281/281 (1 new), unit 59/59, lint OK, build OK, browser 120/120 (1 new). Throwaway 20 700-case lab: start-up 33.7 s -> 6.1 s (60-day window), history search 0.06-0.11 s.
+
+
+### 4 Dec 2026 - Real app at volume (option A, data created through the API)
+- 3 labs x 1 000 cases (800 closed since 1 Sep, 150 in production, 50 new), ~14 600 tasks per lab; 0 failed outbox events.
+- Replanifier click: answer 0.04-0.19 s, full lab replan done in ~11 s per lab (~550 tasks moved, 750 waiting on external steps).
+- Start-up 0.6-0.72 s (~727 rows), history search 0.03 s, calendar 0.11 s, workload 0.22-0.30 s.

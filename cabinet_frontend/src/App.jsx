@@ -4,9 +4,12 @@ import platform from "./api/platform";
 import DemoLogin from "./DemoLogin";
 import AdminPortal from "./AdminPortal";
 import SupportButton from "./SupportButton";
+import ChangePassword, { ForcedPasswordChange } from "./ChangePassword";
 import LabBusinessConfiguration from "./LabBusinessConfiguration";
 import LabAdminLayout from "./LabAdminLayout";
 import { OrderManagement } from "./LabWorkspace";
+import PersonnelWorkspace from './PersonnelWorkspace';
+import MyPlanning from './MyPlanning';
 import { AlertPopup, DashboardAlerts } from './LabAlerts';
 import { useLabAlerts } from './useLabAlerts';
 import { useTenant } from "./contexts/useTenant";
@@ -23,7 +26,7 @@ import OperationsDashboard from './OperationsDashboard';
 import PlanningWorkspace from './PlanningWorkspace';
 import WorkQueue from './WorkQueue';
 import Dashboard from './Dashboard';
-import { allRows, errorText, workstation } from './api/contracts';
+import { allRows, errorText, recentHistorySince, workstation } from './api/contracts';
 import { Feedback, Button } from './IntegrationUI';
 import SidebarLogo from './SidebarLogo';
 import NotificationCenter from './NotificationCenter';
@@ -42,6 +45,8 @@ function Application() {
   const [loadingOrders, setLoadingOrders] = useState(false);
   const loadSequence = useRef(0);
   const [labSection, setLabSection] = useState('home');
+  // Chart click-through: target section plus a one-shot filter (stage, employee, month, panel).
+  const [labFocus, setLabFocus] = useState(null);
   const [alertFocus, setAlertFocus] = useState(0);
   const [configTarget, setConfigTarget] = useState(null);
   const { tenant, clearTenant } = useTenant();
@@ -54,7 +59,8 @@ function Application() {
     try {
       const rows = user.role === 'Cabinet Dentaire'
         ? await allRows(platform, 'dentist/orders/')
-        : await allRows(api, 'prescriptions/', { include_completed: true });
+        // Open cases + recent history only: a lab's full history grows to tens of thousands of cases.
+        : await allRows(api, 'prescriptions/', { include_completed: true, closed_since: recentHistorySince(), page_size: 200 });
       if (sequence === loadSequence.current) setOrders(rows);
     } catch (error) {
       if (sequence === loadSequence.current) setOrderError(errorText(error));
@@ -87,11 +93,18 @@ function Application() {
     <Button disabled={loadingOrders} onClick={fetchOrders}>Actualiser les commandes</Button>
   </div>;
   if (!user) return <DemoLogin setUser={setUser} />;
+  if (user.must_change_password) return <ForcedPasswordChange user={user}
+    onDone={() => { const next = { ...user, must_change_password: false }; sessionStorage.setItem('demo_user', JSON.stringify(next)); setUser(next); }}
+    onLogout={() => {
+      const token = sessionStorage.getItem('demo_token');
+      if (token) platform.post('logout/', {}, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+      sessionStorage.removeItem('demo_token'); sessionStorage.removeItem('demo_user'); setUser(null); clearTenant();
+    }} />;
 
   if (user.role === 'Laboratoire') return <LabAdminLayout
     section={labSection === 'home' ? workstation() === 'COMPTABILITE' ? 'billing' : 'queue' : labSection}
     laboratoryName={tenant?.name || tenant?.id}
-    onNavigate={section => { if (section === 'configuration') setConfigTarget(null); setLabSection(section); }}
+    onNavigate={section => { if (section === 'configuration') setConfigTarget(null); setLabFocus(null); setLabSection(section); }}
     accountMenu={<><SupportButton /><AccountMenu user={user} tenant={tenant} onLogout={() => {
       const token = sessionStorage.getItem('demo_token');
       if (token) platform.post('logout/', {}, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
@@ -101,9 +114,10 @@ function Application() {
     }} /></>}
   >
     {orderFeedback}
-    <LabPortal key={tenant?.id} section={labSection} configTarget={configTarget} alertState={alertState} alertFocus={alertFocus} onAlertSelect={alert => {
-      setConfigTarget({ section: alert.section, id: alert.resource_id, request: Date.now() });
-      setLabSection(alert.section === 'inventory' ? 'inventory' : 'configuration');
+    <LabPortal key={tenant?.id} section={labSection} focus={labFocus} onNavigate={(section, focus) => { setLabFocus(focus ? { ...focus, section, request: Date.now() } : null); setLabSection(section); }} configTarget={configTarget} alertState={alertState} alertFocus={alertFocus} onAlertSelect={alert => {
+      if (alert.section === 'personnel') { setLabFocus({ section: 'personnel', employee: alert.resource_id, request: Date.now() }); setLabSection('personnel'); return; }
+      setConfigTarget({ section: 'inventory', id: alert.resource_id, request: Date.now() });
+      setLabSection('inventory');
     }} orders={orders} refresh={fetchOrders} />
     <AlertPopup alerts={alertState.alerts} onOpen={() => { setLabSection('home'); setAlertFocus(value => value + 1); }} />
   </LabAdminLayout>;
@@ -189,23 +203,26 @@ function AccountMenu({ user, tenant, onLogout }) {
         <div><p className="text-xs text-slate-500">Connecté en tant que</p><p className="mt-1 break-words font-semibold text-slate-900">{user.name}</p><p className="mt-1 text-xs font-medium uppercase tracking-wide text-teal-700">{user.role}</p></div>
         <div className="rounded-xl border border-slate-200/80 bg-white p-3"><p className="text-xs text-slate-500">Espace</p><p className="mt-1 break-words text-sm font-medium text-teal-700">{user.role === 'Administrateur' ? 'Administration du projet' : user.role === 'Cabinet Dentaire' ? 'Dentiste — choix du labo par commande' : tenant?.name || tenant?.id}</p>{tenant?.id && <p className="mt-1 break-words text-xs text-slate-500">Identifiant : {tenant.id}</p>}</div>
       </div>
-      <div className="border-t border-slate-200/80 p-2"><button onClick={onLogout} className="flex w-full items-center gap-2 rounded-xl px-3 py-3 text-sm text-red-700 transition-colors hover:bg-red-500/10"><LogOut className="h-4 w-4" />Déconnexion</button></div>
+      <div className="border-t border-slate-200/80 p-2"><ChangePassword /><button onClick={onLogout} className="flex w-full items-center gap-2 rounded-xl px-3 py-3 text-sm text-red-700 transition-colors hover:bg-red-500/10"><LogOut className="h-4 w-4" />Déconnexion</button></div>
     </section>}
   </div>;
 }
 
-function LabPortal({ section, orders, refresh, configTarget, alertState, alertFocus, onAlertSelect }) {
+function LabPortal({ section, orders, refresh, configTarget, alertState, alertFocus, onAlertSelect, focus, onNavigate }) {
   const role = workstation();
+  const target = focus?.section === section ? focus : null;
   if (section === 'queue' || section === 'home') {
     const landing = section === 'home' && role === 'COMPTABILITE' ? <FinanceDashboard /> : <WorkQueue refreshOrders={refresh} />;
-    return <>{alertState.alerts.length > 0 && <div className="mb-6"><DashboardAlerts {...alertState} focusRequest={alertFocus} onSelect={onAlertSelect} compact /></div>}{landing}</>;
+    return <>{alertState.alerts.length > 0 && <div className="mb-6"><DashboardAlerts {...alertState} focusRequest={alertFocus} onSelect={onAlertSelect} canOpen={alert => role === 'MANAGER' || alert.section === 'inventory'} compact /></div>}{landing}</>;
   }
-  if (section === 'dashboard') return ['MANAGER', 'COMPTABILITE'].includes(role) ? <Dashboard refreshOrders={refresh} /> : <p>Accès responsable ou comptabilité requis.</p>;
-  if (section === 'configuration') return <LabBusinessConfiguration key={configTarget?.request || 'configuration'} target={configTarget} />;
+  if (section === 'dashboard') return ['MANAGER', 'COMPTABILITE'].includes(role) ? <Dashboard refreshOrders={refresh} onNavigate={onNavigate} /> : <p>Accès responsable ou comptabilité requis.</p>;
+  if (section === 'configuration') return <LabBusinessConfiguration />;
   if (section === 'inventory') return <InventoryWorkspace key={configTarget?.section === 'inventory' ? configTarget.request : 'inventory'} orders={orders} focus={configTarget?.section === 'inventory' ? configTarget : null} />;
-  if (section === 'planning') return <PlanningWorkspace orders={orders} refreshOrders={refresh} />;
+  if (section === 'planning') return <PlanningWorkspace key={target?.request || 'planning'} orders={orders} refreshOrders={refresh} focus={target} />;
+  if (section === 'myplan') return <MyPlanning orders={orders} refresh={refresh} />;
+  if (section === 'personnel') return role === 'MANAGER' ? <PersonnelWorkspace key={target?.request || 'personnel'} focus={target} /> : <p>Accès responsable requis.</p>;
   if (section === 'operations') return role === 'MANAGER' ? <OperationsDashboard /> : <p>Accès responsable requis.</p>;
-  if (section === 'orders') return <OrderManagement orders={orders} refresh={refresh} />;
-  if (section === 'billing') return ['MANAGER','COMPTABILITE'].includes(role) ? <FinanceDashboard /> : <p>Accès comptabilité requis.</p>;
+  if (section === 'orders') return <OrderManagement key={target?.request || 'orders'} orders={orders} refresh={refresh} focus={target} />;
+  if (section === 'billing') return ['MANAGER','COMPTABILITE'].includes(role) ? <FinanceDashboard key={target?.request || 'billing'} focus={target} /> : <p>Accès comptabilité requis.</p>;
   return role === 'COMPTABILITE' ? <FinanceDashboard /> : <WorkQueue refreshOrders={refresh} />;
 }

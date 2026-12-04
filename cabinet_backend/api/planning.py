@@ -8,6 +8,7 @@ deferred FK validation of planning rows while another writer waits for planning.
 """
 from __future__ import annotations
 
+import heapq
 import math
 import uuid
 from datetime import datetime, timedelta
@@ -21,7 +22,7 @@ from django.utils import timezone
 from .models import EmployeeProfile, Machine, Prescription
 from .planning_models import (ACTIVE_BOOKINGS, EmployeeAvailability, PlanningEvent,
                               PlanningSettings, PlanningTask, EQUIPMENT_PHASES)
-from .planning_phases import (attended_intervals,
+from .planning_phases import (attended_intervals, booking_index,
                               equipment_slot, phase_bookings, validate_attended)
 from .workflow import LABELS, next_status, workflow_steps
 from .workflow_spec import Action, derived_external
@@ -29,17 +30,19 @@ from .workflow_spec import Action, derived_external
 TZ = ZoneInfo('Africa/Casablanca')
 TERMINAL = {'COMPLETED', 'CANCELLED'}
 EXTERNAL = derived_external()
+# Default minutes per step; CAO, finishing and plaster model follow a practising technician's
+# real times (interview, 2 Dec 2026). A laboratory can override them in its planning settings.
 DEFAULT_RULES = {
     'ANALYSE_DEMANDE': ('RECEPTION', 20, ''), 'A_CONFIRMER': ('RECEPTION', 15, ''),
-    'CONTROLE_DOSSIER': ('RECEPTION', 20, ''), 'COULEE_PLATRE': ('RECEPTION', 45, ''),
+    'CONTROLE_DOSSIER': ('RECEPTION', 20, ''), 'COULEE_PLATRE': ('RECEPTION', 40, ''),
     'SCAN_LABO': ('RECEPTION', 30, 'SCANNER'), 'CONTROLE_MODELE': ('RECEPTION', 20, ''),
-    'PLANIFICATION': ('RECEPTION', 20, ''), 'SALLE_CAO': ('CAO', 60, ''),
+    'PLANIFICATION': ('RECEPTION', 20, ''), 'SALLE_CAO': ('CAO', 30, ''),
     'PREPARATION_CNC': ('FAO', 30, ''), 'USINAGE_CNC': ('FAO', 60, 'USINEUSE_CNC'),
     'TRAITEMENT_THERMIQUE': ('FAO', 120, 'FOUR_FRITTAGE'), 'FRITTAGE_9H': ('FAO', 540, 'FOUR_FRITTAGE'),
     'PREPARATION_3D': ('FAO', 30, ''), 'IMPRESSION_3D': ('FAO', 90, 'IMPRESSION_3D'),
     'LAVAGE_SECHAGE': ('FAO', 30, ''), 'POST_POLYMERISATION': ('FAO', 30, ''),
     'MODELE_TRAVAIL': ('FAO', 30, ''), 'MODELAGE': ('FAO', 60, ''),
-    'FABRICATION_MANUELLE': ('FAO', 90, ''), 'FINITION': ('FAO', 45, ''),
+    'FABRICATION_MANUELLE': ('FAO', 90, ''), 'FINITION': ('FAO', 60, ''),
     'CONTROLE_QUALITE': ('QUALITE', 30, ''), 'CONDITIONNEMENT': ('QUALITE', 15, ''),
     'A_REFAIRE': ('FAO', 15, ''), 'RECOULER': ('FAO', 15, ''), 'RESCANNER': ('FAO', 15, ''),
 }
@@ -172,6 +175,18 @@ def request_replan(order, reason='source-change'):
     return enqueue_event(order, 'PLANNING', f'planning:{reason}:{order.pk}:{uuid.uuid4()}')
 
 
+def replan_progress(event_id, value=None):
+    """Progress of one laboratory replan, kept in Redis (tenant-prefixed). Best effort only."""
+    from django.core.cache import cache
+    key = f'planning-replan:{event_id}'
+    try:
+        if value is None:
+            return cache.get(key)
+        cache.set(key, value, 3600)
+    except Exception:  # Redis down: the job still runs; the screen falls back to "en cours".
+        return None
+
+
 def source_saved(order, previous=None):
     if order.accepted:
         from .signals import _audit_details, _workflow_metadata
@@ -242,7 +257,8 @@ def employee_windows(employee, day, settings):
 
 
 def qualified(employee, task, end):
-    if employee.role != task.required_role or not employee.is_available or not employee.user.is_active:
+    from .permissions import employee_roles
+    if task.required_role not in employee_roles(employee) or not employee.is_available or not employee.user.is_active:
         return False
     if employee.platform_account_id:
         account = employee.platform_account
@@ -272,7 +288,19 @@ def reservations(tasks, now):
     return phase_bookings(tasks, now)
 
 
+def cached_windows(employee, day, settings, bookings):
+    """employee_windows, memoised for one planning pass (rules and settings are fixed under the lock)."""
+    cache = getattr(bookings, 'windows', None)
+    if cache is None:
+        return employee_windows(employee, day, settings)
+    key = (employee.pk, day)
+    if key not in cache:
+        cache[key] = employee_windows(employee, day, settings)
+    return cache[key]
+
+
 def slot_for(employee, task, machine, machine_slot, earliest, settings, bookings):
+    bookings = booking_index(bookings)
     if task.resource_phase == 'PLANNED':
         return equipment_slot(employee,task,machine,machine_slot,earliest,settings,bookings) if machine else None
     duration = timedelta(minutes=task.estimated_duration_minutes)
@@ -280,11 +308,14 @@ def slot_for(employee, task, machine, machine_slot, earliest, settings, bookings
     horizon = timezone.localdate(timezone.now(), TZ) + timedelta(days=settings.horizon_days)
     day = first_day
     while day < horizon:
-        for start, end in employee_windows(employee, day, settings):
+        for start, end in cached_windows(employee, day, settings, bookings):
             start = max(start, earliest)
             # Advance to the end of the conflicting booking, retaining half-open intervals.
-            blocked = sorted((a,b) for emp,mid,slot,a,b,pk in bookings if pk != task.pk
-                and (emp == employee.pk or (machine and mid == machine.pk and slot == machine_slot)))
+            # Only this technician's and this machine slot's bookings, from the index.
+            sources = [bookings.busy(('E', employee.pk), start)]
+            if machine:
+                sources.append(bookings.busy(('M', machine.pk, machine_slot), start))
+            blocked = ((a,b) for a,b,pk in heapq.merge(*sources, key=lambda r: r[:2]) if pk != task.pk)
             for a,b in blocked:
                 if start > end-duration: break
                 if start + duration <= a: break
@@ -299,7 +330,7 @@ def explain_score(employee, task, start, earliest, settings, bookings):
     qualifications = [q.proficiency_level for q in employee.planning_qualifications.all()
         if (not task.required_qualifications or q.qualification in task.required_qualifications)
         and (q.valid_until is None or q.valid_until >= start.astimezone(TZ).date())]
-    load = sum((b-a).total_seconds()/60 for emp,_,_,a,b,_ in bookings if emp == employee.pk)
+    load = booking_index(bookings).load(employee.pk)
     continuity = any(dep.assigned_employee_id == employee.pk for dep in task.dependencies.all())
     components = {
         'qualification': (sum(qualifications)/len(qualifications)/5 if qualifications else .5),
@@ -350,8 +381,9 @@ def candidate_slot(task, order, earliest, settings, bookings, employees, machine
     candidates = []
     equipment = [(m, slot) for m in machines if m.machine_type == task.machine_type
                  for slot in range(1, m.capacity+1)] if task.machine_type else [(None, 1)]
+    from .permissions import employee_roles
     for employee in employees:
-        if employee.role != task.required_role:
+        if task.required_role not in employee_roles(employee):
             continue
         for machine, slot in equipment:
             interval = slot_for(employee, task, machine, slot, earliest, settings, bookings)
@@ -364,19 +396,92 @@ def candidate_slot(task, order, earliest, settings, bookings, employees, machine
     return min(candidates, key=lambda c: c[:6]) if candidates else None
 
 
+def reassignment_suggestions(task, *, now=None, limit=3):
+    """Read-only: the best present people for this task, ranked by the planner's own policy.
+
+    Same eligibility and score as the scheduler (posts incl. secondary ones, qualifications,
+    shifts, absences, existing reservations), excluding the current assignee. Used to move a
+    locked or conflicting task when its technician is absent (Step 8.11).
+    """
+    from .permissions import employee_roles
+    now = now or timezone.now()
+    settings = PlanningSettings.objects.filter(pk=1).first() or PlanningSettings()
+    order = task.prescription
+    bookings = reservations(PlanningTask.objects.exclude(pk=task.pk).exclude(status__in=TERMINAL), now)
+    machines = list(Machine.objects.filter(status='ACTIF').order_by('pk'))
+    equipment = [(m, slot) for m in machines if m.machine_type == task.machine_type
+                 for slot in range(1, m.capacity+1)] if task.machine_type else [(None, 1)]
+    earliest = max([now, *[d.planned_end for d in task.dependencies.exclude(status='COMPLETED') if d.planned_end]])
+    due = deadline(order, settings)
+    best = {}
+    employees = EmployeeProfile.objects.select_related('user', 'platform_account').prefetch_related(
+        'planning_qualifications', 'planning_availability').order_by('pk')
+    for employee in employees:
+        if employee.pk == task.assigned_employee_id or task.required_role not in employee_roles(employee):
+            continue
+        for machine, slot in equipment:
+            interval = slot_for(employee, task, machine, slot, earliest, settings, bookings)
+            if not interval:
+                continue
+            start, end = interval
+            score, components = explain_score(employee, task, start, earliest, settings, bookings)
+            key = (end > due, start, -score)
+            if employee.pk not in best or key < best[employee.pk][0]:
+                best[employee.pk] = (key, {
+                    'employee': employee.pk, 'name': employee_name(employee), 'main_role': employee.role,
+                    'via_secondary': employee.role != task.required_role,
+                    'start': start, 'end': end, 'machine': machine.pk if machine else None, 'machine_slot': slot,
+                    'score': round(score, 3), 'components': components, 'late': end > due})
+    return [row for _, row in sorted(best.values(), key=lambda item: item[0])[:limit]]
+
+
+def resource_profile(task):
+    """Tasks with the same profile compete for exactly the same technicians and machines."""
+    return (task.required_role, tuple(sorted(task.required_qualifications)), task.machine_type,
+            task.resource_phase, task.setup_minutes, task.unload_minutes)
+
+
+SAVED_FIELDS = ['assigned_employee', 'machine', 'machine_slot', 'planned_start', 'planned_end', 'status',
+                'blocking_reason', 'assignment_mode', 'assignment_explanation', 'required_role',
+                'estimated_duration_minutes', 'required_qualifications', 'machine_type', 'workstation',
+                'resource_phase', 'setup_minutes', 'unload_minutes', 'updated_at']
+
+
+def save_tasks(tasks):
+    """Write the planner's fields with one UPDATE ... FROM (VALUES ...) per 500 tasks.
+
+    Django's bulk_update builds a CASE expression per field and per row: at 758 tasks that
+    took 5.8 of 6.6 s (profile, 4 Dec 2026), more than the planning itself. Values and casts
+    come from the model fields, so types and JSON encoding match a normal save. The task
+    history trigger and the overlap exclusion constraints still check every row.
+    """
+    if not tasks:
+        return
+    from psycopg2.extras import execute_values
+    fields = [PlanningTask._meta.get_field(name) for name in SAVED_FIELDS]
+    columns = ', '.join(f'"{f.column}"' for f in fields)
+    assignments = ', '.join(f'"{f.column}" = v."{f.column}"' for f in fields)
+    template = '(%s::uuid, ' + ', '.join(f'%s::{f.db_type(connection)}' for f in fields) + ')'
+    rows = [(str(task.pk), *[f.get_db_prep_value(getattr(task, f.attname), connection) for f in fields]) for task in tasks]
+    table = PlanningTask._meta.db_table
+    with connection.cursor() as cursor:
+        execute_values(cursor.cursor, f'UPDATE "{table}" AS t SET {assignments} FROM (VALUES %s) AS v(id, {columns}) WHERE t.id = v.id',
+                       rows, template=template, page_size=500)
+
+
 @transaction.atomic
-def recalculate(*, actor='system', now=None):
+def recalculate(*, actor='system', now=None, progress=None):
     now = now or timezone.now()
     lock_planning()
     settings = configuration()
     tasks = list(PlanningTask.objects.exclude(status__in=TERMINAL).select_related('prescription', 'assigned_employee__user',
         'assigned_employee__platform_account', 'machine').prefetch_related('dependencies').order_by('prescription_id','sequence','generation'))
-    if len(tasks) > 5000:
-        raise ValidationError('Planning trop volumineux : réduire le périmètre avant le recalcul.')
+    # No size refusal: work beyond the horizon is simply left unscheduled (BLOCKED with its reason).
     employees = list(EmployeeProfile.objects.select_related('user','platform_account').prefetch_related('planning_qualifications','planning_availability').order_by('pk'))
     machines = list(Machine.objects.filter(status='ACTIF').order_by('pk'))
     protected = [t for t in tasks if t.locked or t.status in {'IN_PROGRESS','PAUSED'} or t.manual_block or t.resource_phase in EQUIPMENT_PHASES]
-    mutable = [t for t in tasks if t not in protected]
+    protected_pks = {t.pk for t in protected}
+    mutable = [t for t in tasks if t.pk not in protected_pks]
     old = {t.pk: (t.assigned_employee_id, t.planned_start, t.planned_end) for t in mutable}
     # Release movable reservations together before rebuilding them under the tenant lock.
     PlanningTask.objects.filter(pk__in=[t.pk for t in mutable]).update(planned_start=None, planned_end=None,
@@ -418,9 +523,16 @@ def recalculate(*, actor='system', now=None):
     jobs = ordered_jobs(tasks, settings, now)
     by_id = {t.pk:t for t in tasks}
     changed, blocked = 0, 0
+    # Bookings only grow during one pass, so a profile that found no slot from `earliest` for
+    # `duration` minutes cannot find one later for a longer task starting later: skip the search.
+    exhausted = {}
+    to_save, done, total = [], 0, len(mutable)
     for group in jobs:
         for task in sorted(group,key=lambda t:(t.sequence,t.generation)):
-            if task in protected: continue
+            if task.pk in protected_pks: continue
+            done += 1
+            if progress and done % 200 == 0:
+                progress(done, total)
             order = task.prescription
             deps = [by_id.get(d.pk,d) for d in task.dependencies.all()]
             waiting = [d for d in deps if d.status != 'COMPLETED']
@@ -433,7 +545,13 @@ def recalculate(*, actor='system', now=None):
             earliest = max([now, *[d.planned_end for d in waiting if d.planned_end]])
             candidate = None
             if not reason:
-                candidate = candidate_slot(task, order, earliest, settings, bookings, employees, machines)
+                profile = resource_profile(task)
+                failures = exhausted.setdefault(profile, [])
+                duration = task.estimated_duration_minutes
+                if not any(e <= earliest and d <= duration for e, d in failures):
+                    candidate = candidate_slot(task, order, earliest, settings, bookings, employees, machines)
+                    if candidate is None:
+                        failures.append((earliest, duration))
                 if candidate is None:
                     reason = 'Aucun créneau compatible : rôle, qualifications, absence ou capacité indisponible dans l’horizon.'
             if reason:
@@ -449,12 +567,16 @@ def recalculate(*, actor='system', now=None):
                 task.assignment_explanation = {'score':-neg_score,'components':components,'weights':settings.weights,
                     'policy':'urgence, marge avant échéance, contraintes strictes, score pondéré, identifiants stables'}
                 bookings.extend(reservations([task],now))
-            task.save()
+            task.updated_at = timezone.now()  # bulk_update skips auto_now
+            to_save.append(task)
             if old[task.pk] != (task.assigned_employee_id,task.planned_start,task.planned_end):
                 changed += 1
                 event('TASK_SCHEDULED',actor,task=task,link_source=False,employee=task.assigned_employee_id,
                     start=task.planned_start.isoformat() if task.planned_start else None,
                     end=task.planned_end.isoformat() if task.planned_end else None,reason=task.blocking_reason)
+    # One UPDATE per 500 tasks instead of one per task. Movable rows were released above, so
+    # the database overlap constraints see the same final bookings as row-by-row saves.
+    save_tasks(to_save)
     # A preserved future booking can become incompatible with a moved predecessor.
     # Keep the supervisor's reservation and surface that conflict explicitly.
     for task in protected:
@@ -547,6 +669,12 @@ def task_command(order, command, data, actor, role):
             task.status,task.blocking_reason = 'SCHEDULED',''
     else:
         _can_operate(task,actor,role)
+        if role == 'MANAGER' and task.assigned_employee_id:
+            # Step 8.11: the manager stepping in on a technician's task leaves a reason in the trail.
+            reason = str(data.get('intervention_reason', '')).strip()[:500]
+            if reason:
+                event('MANAGER_INTERVENTION', actor, task=task, notes=reason, command=command,
+                      assignee=task.assigned_employee_id)
         if task.workflow_step != order.status: raise ValidationError('Seule la tâche de l’étape métier actuelle peut être exécutée.')
         if task.workflow_step in EXTERNAL: raise ValidationError('Utilisez la commande spécialisée de validation, QR/PIN ou retour de dossier.')
         if task.dependencies.exclude(status='COMPLETED').exists(): raise ValidationError('Les tâches préalables ne sont pas terminées.')

@@ -17,6 +17,8 @@ class LaboratoryProfile(models.Model):
     identifiant_fiscal = models.CharField(max_length=50, blank=True, default='')
     registre_commerce = models.CharField(max_length=50, blank=True, default='')
     patente = models.CharField(max_length=50, blank=True, default='')
+    # Private-storage name of the lab stamp/signature image (PNG re-encoded server-side), printed on new documents.
+    stamp_storage_name = models.CharField(max_length=255, blank=True, default='')
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.CharField(max_length=255, blank=True, default='')
 

@@ -100,6 +100,8 @@ test('manager loads real cases and planning/workload/resource screens', async ({
   await page.getByRole('button', { name: 'Planning', exact: true }).click();
   await expect(page.getByLabel('Date du planning')).toBeVisible();
   await page.getByRole('button', { name: 'Charge', exact: true }).click();
+  await expect(page.getByRole('img', { name: 'Charge de travail par collaborateur' })).toBeVisible();
+  await page.getByText('Voir les données', { exact: true }).click();
   await expect(page.locator('td').filter({ hasText: 'Demo CAD A' }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Paramètres et équipe', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Paramètres du moteur de planification' })).toBeVisible();
@@ -485,7 +487,7 @@ test('real dentist form previews provisional capacity and creates without choosi
   await page.getByLabel('Référence patient anonyme').fill('BROWSER-CAP-'+randomUUID().slice(0, 8));
   await page.getByRole('button', { name: 'Dent 11', exact: true }).click();
   const tooth11 = page.getByRole('group', { name: 'Dent 11' });
-  await tooth11.getByLabel('Fonction', { exact: true }).selectOption('Couronne');
+  await tooth11.getByLabel('Type de travail', { exact: true }).selectOption('Couronne');
   await tooth11.getByLabel('Forme', { exact: true }).selectOption('Anatomique');
   await tooth11.getByLabel('Teinte', { exact: true }).selectOption('A1');
   await tooth11.getByLabel('Matériau', { exact: true }).selectOption('Zircone');
@@ -493,7 +495,7 @@ test('real dentist form previews provisional capacity and creates without choosi
     && response.request().postDataJSON()?.clinical_item_count === 2);
   await page.getByRole('button', { name: 'Dent 21', exact: true }).click();
   const tooth21 = page.getByRole('group', { name: 'Dent 21' });
-  await tooth21.getByLabel('Fonction', { exact: true }).selectOption('Couronne');
+  await tooth21.getByLabel('Type de travail', { exact: true }).selectOption('Couronne');
   await tooth21.getByLabel('Forme', { exact: true }).selectOption('Anatomique');
   await tooth21.getByLabel('Teinte', { exact: true }).selectOption('A1');
   await tooth21.getByLabel('Matériau', { exact: true }).selectOption('Zircone');
@@ -578,7 +580,8 @@ test('real manager dashboard shows tenant summary and opens a case at mobile wid
   await page.getByRole('button', { name: 'Tableau de bord', exact: true }).click();
   const region = page.getByRole('region', { name: 'Indicateurs du laboratoire' });
   await expect(region.getByText('Dossiers actifs', { exact: true }).locator('..')).toContainText(String(summary.operations.active_cases));
-  await expect(region.getByRole('heading', { name: 'Finances', exact: true })).toBeVisible();
+  await expect(region.getByRole('heading', { name: 'Chiffre d’affaires par mois', exact: true })).toBeVisible();
+  await expect(region.getByRole('img', { name: 'Dossiers actifs par étape' })).toBeVisible();
   const open = region.getByRole('button', { name: /^Ouvrir le dossier / }).first();
   await open.focus(); await page.keyboard.press('Enter'); await expect(page.getByRole('dialog', { name: /Dossier clinique/ })).toBeVisible();
   await page.keyboard.press('Escape'); await expect(open).toBeFocused();

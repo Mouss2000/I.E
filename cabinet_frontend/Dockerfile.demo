@@ -4,8 +4,10 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 ARG API_ORIGIN=http://localhost:18000
+# 1 = demo with the SIMULATION banner (default); the real application builds with 0.
+ARG SIMULATION=1
 ENV VITE_API_ORIGIN=${API_ORIGIN} \
-    VITE_SIMULATION=1
+    VITE_SIMULATION=${SIMULATION}
 RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:alpine

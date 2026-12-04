@@ -43,7 +43,7 @@ function CourierCase({ order, refresh }) {
   }
   return <Panel title={order.patient_ref}>
     <p className="text-sm">{order.clinic_name} · {order.dentist_name}</p>
-    <p className="text-sm text-slate-500">{order.pickup_address} · {order.contact_phone}</p>
+    <p className="text-sm text-slate-500">{order.pickup_address}{order.contact_phone && ` · ${order.contact_phone}`}</p>
     <p className="text-sm text-teal-700">{caseStatusLabel(displayed)}</p>
     {canAct ? <Button onClick={() => setOpen(true)}>{titles[action]}</Button> : <p className="text-sm text-slate-500">Remise enregistrée. La liste des missions se met à jour automatiquement.</p>}
     <ActionDialog open={open} busy={busy} onClose={() => setOpen(false)} title={`${titles[action] || 'Remise'} — ${order.patient_ref}`}>

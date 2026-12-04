@@ -124,6 +124,8 @@ class ProductionLot(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     code = models.CharField(max_length=80, unique=True)
     inventory_item = models.ForeignKey('api.Inventory', null=True, blank=True, on_delete=models.PROTECT)
+    # Manufacturer's batch number printed on the material (disc, ingot, resin): device traceability.
+    supplier_lot = models.CharField(max_length=80, blank=True, default='')
     machine = models.ForeignKey('api.Machine', null=True, blank=True, on_delete=models.PROTECT)
     prescriptions = models.ManyToManyField('api.Prescription', related_name='production_lots')
     created_at = models.DateTimeField(auto_now_add=True)

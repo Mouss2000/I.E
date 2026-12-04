@@ -2,6 +2,8 @@ import logging
 
 from django.core.cache import cache
 from django.db import transaction
+from django.db.models import Q
+from django.utils.dateparse import parse_date
 from django.db.models.deletion import ProtectedError
 from redis.exceptions import RedisError
 from rest_framework import viewsets, mixins
@@ -9,7 +11,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.exceptions import ValidationError
 from rest_framework.decorators import api_view, permission_classes
 from .permissions import DemoTenantPermission, LaboratoryResourcePermission, CapacityPreviewPermission
-from .permissions import PrescriptionPermission, actor_role
+from .permissions import PrescriptionPermission, actor_role, actor_roles
 from .case_serializers import CourierPrescriptionSerializer, actor_identity
 from .workflow_spec import WORKFLOW_PAYLOAD_SHAPE
 from .business_views import BusinessPagination, translate_error
@@ -20,9 +22,9 @@ from decimal import InvalidOperation
 from django.http import HttpResponse, FileResponse
 from rest_framework.response import Response
 from .alerts import laboratory_alerts
-from .models import Prescription, StaffMember, Equipment, StockItem, EmployeeProfile, Machine, Inventory, PartnerClinic, InventoryTransaction
+from .models import Prescription, EmployeeProfile, Machine, Inventory, PartnerClinic, InventoryTransaction
 from .serializers import (
-    PrescriptionSerializer, StaffMemberSerializer, EquipmentSerializer, StockItemSerializer,
+    PrescriptionSerializer,
     EmployeeProfileSerializer, MachineSerializer, InventorySerializer, PartnerClinicSerializer, InventoryTransactionSerializer,
 )
 
@@ -89,25 +91,7 @@ class PartnerClinicViewSet(viewsets.ModelViewSet):
 @api_view(['GET'])
 @permission_classes([DemoTenantPermission])
 def alerts_view(request):
-    return Response(laboratory_alerts())
-
-
-class StaffMemberViewSet(viewsets.ModelViewSet):
-    permission_classes = [DemoTenantPermission]
-    queryset = StaffMember.objects.all()
-    serializer_class = StaffMemberSerializer
-
-
-class EquipmentViewSet(viewsets.ModelViewSet):
-    permission_classes = [DemoTenantPermission]
-    queryset = Equipment.objects.all()
-    serializer_class = EquipmentSerializer
-
-
-class StockItemViewSet(viewsets.ModelViewSet):
-    permission_classes = [DemoTenantPermission]
-    queryset = StockItem.objects.all()
-    serializer_class = StockItemSerializer
+    return Response(laboratory_alerts(roles=actor_roles(request)))
 
 
 class PrescriptionViewSet(viewsets.ModelViewSet):
@@ -142,7 +126,22 @@ class PrescriptionViewSet(viewsets.ModelViewSet):
                 query = query.filter(status__in=['ATTENTE_RAMASSAGE', 'EN_ROUTE_LABO', 'PRET_EXPEDITION', 'EN_ROUTE_CABINET'])
             elif request.query_params.get('scope') == 'archived':
                 query = query.filter(status__in=['LIVRE', 'ESSAYAGE', 'CLOTURE'])
-            page = self.paginate_queryset(query)
+            closed_since = request.query_params.get('closed_since')
+            if closed_since and role != 'COURIER':
+                # App start-up: open cases plus recent history only; older history is searched on demand.
+                try:
+                    since = parse_date(closed_since) if len(closed_since) == 10 else None
+                except ValueError:
+                    since = None
+                if since is None:
+                    raise ValidationError({'closed_since': 'Use the YYYY-MM-DD date format.'})
+                query = query.filter(~Q(status__in=['LIVRE', 'ESSAYAGE', 'CLOTURE'])
+                                     | Q(updated_at__date__gte=since))
+            search = request.query_params.get('search', '').strip()[:100]
+            if search:
+                query = query.filter(Q(patient_ref__icontains=search) | Q(dentist_name__icontains=search)
+                                     | Q(partner_clinic__name__icontains=search))
+            page = self.paginate_queryset(query.order_by('-created_at', 'pk'))
             return self.get_paginated_response(self.get_serializer(page, many=True).data)
         generation = TenantReadVersion.objects.get_or_create(name='active_orders')[0].version
         try:
@@ -197,7 +196,7 @@ class PrescriptionViewSet(viewsets.ModelViewSet):
         self.get_object()
         try:
             order, result = execute_case_command(pk, request.data.get('action'), request.data.get('data', {}),
-                actor_identity(request), actor_role(request), request.headers.get('Idempotency-Key'))
+                actor_identity(request), actor_roles(request), request.headers.get('Idempotency-Key'))
         except (DjangoValidationError, ValueError, TypeError, InvalidOperation) as exc:
             raise translate_error(exc) from exc
         if result.get('error'):
