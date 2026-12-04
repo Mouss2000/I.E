@@ -4,6 +4,7 @@ import platform from "./api/platform";
 import DemoLogin from "./DemoLogin";
 import AdminPortal from "./AdminPortal";
 import SupportButton from "./SupportButton";
+import AssistantPanel from "./AssistantPanel";
 import ChangePassword, { ForcedPasswordChange } from "./ChangePassword";
 import LabBusinessConfiguration from "./LabBusinessConfiguration";
 import LabAdminLayout from "./LabAdminLayout";
@@ -105,7 +106,7 @@ function Application() {
     section={labSection === 'home' ? workstation() === 'COMPTABILITE' ? 'billing' : 'queue' : labSection}
     laboratoryName={tenant?.name || tenant?.id}
     onNavigate={section => { if (section === 'configuration') setConfigTarget(null); setLabFocus(null); setLabSection(section); }}
-    accountMenu={<><SupportButton /><AccountMenu user={user} tenant={tenant} onLogout={() => {
+    accountMenu={<><AssistantPanel /><SupportButton /><AccountMenu user={user} tenant={tenant} onLogout={() => {
       const token = sessionStorage.getItem('demo_token');
       if (token) platform.post('logout/', {}, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
       sessionStorage.removeItem('demo_token');

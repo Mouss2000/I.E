@@ -1,6 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import PrescriptionViewSet, alerts_view
+from .assistant import assistant_view
 from .views import EmployeeProfileViewSet, MachineViewSet, InventoryViewSet, PartnerClinicViewSet
 from .analytics_views import MonthlyBillingCatalogViewSet, MonthlyBillingSummaryViewSet
 from .analytics_views import MonthlyStockLossViewSet
@@ -59,6 +60,7 @@ urlpatterns = [
     path('planning/workload/', workload_view, name='planning-workload'),
     path('planning/settings/', planning_settings, name='planning-settings'),
     path('planning/recalculate/', recalculate_view, name='planning-recalculate'),
+    path('assistant/', assistant_view, name='assistant'),
     path('alerts/', alerts_view, name='laboratory-alerts'),
     path("", include(router.urls)),
 ]

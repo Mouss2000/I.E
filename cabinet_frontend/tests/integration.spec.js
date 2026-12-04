@@ -822,6 +822,47 @@ test('Replanifier queues one lab job, shows its progress, then refreshes the pla
   expect(posts[0]).toMatch(/^[0-9a-f-]{36}$/);
 });
 
+test('AI helper answers from the server and only replans after the manager confirms', async ({ page }) => {
+  await session(page);
+  const asked = []; const replans = []; let polls = 0;
+  await planningMocks(page, (path, req) => {
+    if (path === '/api/assistant/') {
+      const body = req.postDataJSON(); asked.push(body);
+      return asked.length === 1 ? { reply: '2 dossiers en retard : PAT-1 et PAT-2.', tools_used: ['lab_summary'], proposals: [] }
+        : { reply: 'Je vous propose de relancer le planning.', tools_used: ['propose_replan'], proposals: ['replan'] };
+    }
+    if (path === '/api/planning/recalculate/' && req.method() === 'POST') { replans.push(req.headers()['idempotency-key']); return { status: 'QUEUED', event: 'evt-9', events: ['evt-9'], merged: false }; }
+    if (path === '/api/planning/recalculate/') { polls += 1; return polls < 2 ? { status: 'RUNNING', progress: { phase: 'SYNC', done: 5, total: 10 } } : { status: 'DONE', progress: { phase: 'DONE', changed: 7, blocked: 1 } }; }
+  });
+  await page.goto('/static/');
+  await page.getByRole('button', { name: 'Assistant IA' }).click();
+  const panel = page.getByRole('region', { name: 'Assistant IA' });
+  await panel.getByRole('button', { name: 'Quels dossiers sont en retard ?' }).click();
+  await expect(panel.getByText('2 dossiers en retard : PAT-1 et PAT-2.')).toBeVisible();
+  expect(asked[0].messages).toEqual([{ role: 'user', text: 'Quels dossiers sont en retard ?' }]);
+  await panel.getByRole('textbox', { name: 'Votre question' }).fill('Relance le planning');
+  await panel.getByRole('textbox', { name: 'Votre question' }).press('Enter');
+  await expect(panel.getByText('Je vous propose de relancer le planning.')).toBeVisible();
+  expect(asked[1].messages.map(row => row.role)).toEqual(['user', 'assistant', 'user']);
+  expect(replans).toHaveLength(0); // nothing runs before the click
+  await panel.getByRole('button', { name: 'Confirmer la replanification' }).click();
+  await expect(panel.getByText('Planning recalculé : 7 tâche(s) déplacée(s), 1 en attente.')).toBeVisible();
+  expect(replans).toHaveLength(1);
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+});
+
+test('AI helper for a technician: own suggestions and no replan button', async ({ page }) => {
+  await session(page, 'Laboratoire', 'CAO');
+  await mocks(page, path => path === '/api/assistant/' ? { reply: 'Action réservée au responsable.', tools_used: [], proposals: ['replan'] } : undefined);
+  await page.goto('/static/');
+  await page.getByRole('button', { name: 'Assistant IA' }).click();
+  const panel = page.getByRole('region', { name: 'Assistant IA' });
+  await panel.getByRole('button', { name: 'Comment déclarer une reprise ?' }).click();
+  await expect(panel.getByText('Action réservée au responsable.')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Confirmer la replanification' })).toHaveCount(0);
+});
+
 test('start-up loads open and recent cases only; older history is searched on the server', async ({ page }) => {
   await session(page);
   const startup = []; const history = [];

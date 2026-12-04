@@ -873,3 +873,8 @@ These failures prevent declaring the full application verified. Several traces d
 - 3 labs x 1 000 cases (800 closed since 1 Sep, 150 in production, 50 new), ~14 600 tasks per lab; 0 failed outbox events.
 - Replanifier click: answer 0.04-0.19 s, full lab replan done in ~11 s per lab (~550 tasks moved, 750 waiting on external steps).
 - Start-up 0.6-0.72 s (~727 rows), history search 0.03 s, calendar 0.11 s, workload 0.22-0.30 s.
+
+
+### 4 Dec 2026 - AI helper (Assistant IA, Gemini)
+- Backend 287/287 (6 new: read-only tool answer + model turn echoed, history search by work type, tools per role + replan only proposed, validation/quota/missing key, rate limit + history trimming, courier refused). Unit 62/62 (3 new), browser 122/122 (2 new), lint OK, build OK.
+- Tool timings on the real 1 000-case lab: 0.03-0.25 s, results <= 3.3 KB.
