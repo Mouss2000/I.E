@@ -25,7 +25,7 @@ private_media/
 
 # Local secrets, database exports and reproducible artifacts
 .env.*
-!.env.example
+!.env.prod.example
 *.dump
 *.backup
 *.sql.gz
@@ -59,3 +59,13 @@ pnpm-debug.log*
 lerna-debug.log*
 /test-results/
 /AGENT_PROMPT_UX_STREAMLINING.md
+
+# Local tooling and notes kept on the developer PC, not part of the application
+/AGENTS.md
+/.codex/
+/graphify.cmd
+/.graphifyignore
+/docs/GRAPHIFY.md
+/docs/ROADMAP.md
+/demo/
+/TEST_3D_PRINTER.md

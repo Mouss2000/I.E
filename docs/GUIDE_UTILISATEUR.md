@@ -1,7 +1,7 @@
 # Guide utilisateur — Gestion Labo v1.0
 
 L’interface est en français, les montants en MAD et les horaires suivent Africa/Casablanca.
-La démonstration contient uniquement des données fictives. Les comptes et le parcours complet sont dans [DEMO_GUIDE.md](../DEMO_GUIDE.md).
+Les données de présentation sont fictives. L'installation et les comptes sont décrits dans [INSTALLATION.md](INSTALLATION.md).
 Un message en haut de l’écran confirme chaque opération ou explique son échec ; vérifier ce message avant de recommencer.
 
 ## Responsable du laboratoire

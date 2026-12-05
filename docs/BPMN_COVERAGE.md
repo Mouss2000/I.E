@@ -117,4 +117,4 @@ Sept nouvelles méthodes de test exécutent les comportements existants sans mod
 
 Pour G10, les scénarios sont volontairement distincts : une ligne exclue avant clôture n’est jamais facturée et ne reçoit pas d’avoir ; une correction après émission produit un avoir plafonné et un PDF, conserve la facture immuable et ne produit pas de doublon. Un montant invalide annule toute la résolution ; le dentiste ne peut pas exécuter la résolution comptable. Une contestation rejetée rétablit l’inclusion avant clôture.
 
-Les résultats datés, commandes, durées et limites sont dans [TEST_RESULTS.md](TEST_RESULTS.md). Le [guide de démonstration](../DEMO_GUIDE.md) décrit les clics réels. Cette matrice ne vaut pas validation de capacité en laboratoire, certification clinique, essai d’équipement connecté ou preuve d’envoi/paiement.
+Les résultats datés, commandes, durées et limites sont dans [TEST_RESULTS.md](TEST_RESULTS.md). Le [guide utilisateur](GUIDE_UTILISATEUR.md) décrit les clics de chaque poste. Cette matrice ne vaut pas validation de capacité en laboratoire, certification clinique, essai d’équipement connecté ou preuve d’envoi/paiement.

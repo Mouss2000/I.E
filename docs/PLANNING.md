@@ -131,7 +131,7 @@ Timestamps are aware and use Africa/Casablanca. Backend-supplied timezone transi
 
 ## Scope still open
 
-No device telemetry, heartbeat/offline detection, shared-batch cycle, alternate unloader handoff or pre-cycle abort/recovery is implemented. There is no demonstrated large-laboratory latency guarantee. The read-only preview shows an explicit empty planning state and does not calculate real assignments. See [ROADMAP.md](ROADMAP.md) and the presenter [demo guide](../DEMO_GUIDE.md).
+No device telemetry, heartbeat/offline detection, shared-batch cycle, alternate unloader handoff or pre-cycle abort/recovery is implemented. There is no demonstrated large-laboratory latency guarantee. The read-only preview shows an explicit empty planning state and does not calculate real assignments. Dated measurements, including the 1,000-cases-per-laboratory Replanifier test, are in [TEST_RESULTS.md](TEST_RESULTS.md).
 
 
 ## Advisory capacity before case creation (v1, Step 8.1)
