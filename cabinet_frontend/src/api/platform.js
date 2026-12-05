@@ -6,7 +6,7 @@ const origin = new URL(import.meta.env.VITE_API_ORIGIN || 'http://localhost:8000
 const platform = axios.create({ baseURL: new URL('/platform/', origin).toString(), ...(previewMode ? { adapter: previewAdapter } : {}) });
 platform.interceptors.request.use(config => {
   const token = sessionStorage.getItem('demo_token');
-  if (token && config.url !== 'login/' && !(config.url === 'laboratories/' && (!config.method || config.method === 'get'))) config.headers.Authorization = `Bearer ${token}`;
+  if (token && config.url !== 'login/') config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 export default platform;

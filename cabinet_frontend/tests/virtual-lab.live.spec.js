@@ -61,11 +61,6 @@ async function login(page, name = 'Demo Manager', portal = 'LAB') {
   }
   await page.goto('/');
   await expect(page.getByRole('status').filter({ hasText: 'SIMULATION' })).toBeVisible();
-  await page.locator('#login-portal').selectOption(portal);
-  if (portal === 'LAB' || portal === 'COURIER') {
-    await expect(page.locator('#login-laboratory')).toBeEnabled();
-    await page.locator('#login-laboratory').selectOption('simlab');
-  }
   await page.locator('#login-name').fill(name);
   await page.locator('#login-password').fill(password);
   const response = page.waitForResponse(r => r.url().endsWith('/platform/login/') && r.request().method() === 'POST');

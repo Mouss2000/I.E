@@ -22,7 +22,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 912, height: 768
       return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
     })).toBe(true);
     await logout.click();
-    await expect(page.locator('#login-portal')).toBeVisible();
+    await expect(page.locator('#login-name')).toBeVisible();
     expect(await page.evaluate(() => sessionStorage.getItem('demo_user'))).toBeNull();
   });
 }
@@ -2102,18 +2102,21 @@ test('fix: personnel links a login account and waits for the replan', async ({ p
 test('password: forgotten request from the sign-in page and forced change after an admin reset', async ({ page }) => {
   const calls = [];
   await mocks(page, (path, req) => {
+    if (path === '/platform/laboratories/') calls.push('laboratories listed');
     if (path === '/platform/password-help/') { calls.push(req.postDataJSON()); return { detail: 'Demande transmise. Si ce compte existe, l’administrateur vous communiquera un mot de passe temporaire.' }; }
     if (path === '/platform/login/') return { token: 'fixture-token', account: { id: 3, name: 'Dentiste test', role: 'DENTIST', email: '', workstation_role: 'MANAGER', must_change_password: true } };
     if (path === '/platform/me/password/') { calls.push(req.postDataJSON()); return { detail: 'Mot de passe modifié.' }; }
   });
   await page.goto('/static/');
-  await page.locator('#login-portal').selectOption('DENTIST');
+  // Signed out, the page asks only for an e-mail or identifier and a password: no space, no laboratory list.
+  await expect(page.getByLabel('E-mail ou identifiant')).toBeVisible();
+  await expect(page.locator('#login-portal, #login-laboratory, select')).toHaveCount(0);
   await page.getByRole('button', { name: 'Mot de passe oublié ?' }).click();
   await expect(page.locator('#login-password')).toHaveCount(0);
   await page.locator('#login-name').fill('Dentiste test');
   await page.getByRole('button', { name: /Envoyer la demande/ }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Demande transmise' })).toBeVisible();
-  expect(calls[0]).toEqual({ name: 'Dentiste test', role: 'DENTIST' });
+  expect(calls[0]).toEqual({ name: 'Dentiste test' });  // never a role or a laboratory
   await page.getByRole('button', { name: '← Retour à la connexion' }).click();
   await page.locator('#login-password').fill('Temp-1111-Riad');
   await page.getByRole('button', { name: /Accéder à mon espace/ }).click();

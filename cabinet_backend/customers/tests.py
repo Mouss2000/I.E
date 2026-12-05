@@ -38,42 +38,57 @@ class PlatformTests(TenantTestCase):
         self.assertTrue(AccessLog.objects.filter(event='LOGIN', success=False).exists())
         self.assertTrue(AccessLog.objects.filter(event='LOGOUT', account=self.worker).exists())
 
-    def test_portal_login_accepts_short_name_in_selected_laboratory(self):
-        response = self.client.post('/platform/login/', {
-            'name': '  Mohamed  ', 'role': 'LAB', 'laboratory': self.tenant.schema_name, 'password': self.password,
-        }, format='json')
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data['account']['id'], self.worker.pk)
-        self.assertEqual(response.data['account']['laboratory_id'], self.tenant.schema_name)
-        self.worker.is_active = False
-        self.worker.save()
-        response = self.client.post('/platform/login/', {
-            'name': 'Mohamed', 'role': 'LAB', 'laboratory': self.tenant.schema_name, 'password': self.password,
-        }, format='json')
-        self.assertEqual(response.status_code, 401)
+    def post_login(self, name, password=None, **extra):
+        return self.client.post('/platform/login/', {'name': name, 'password': password or self.password, **extra}, format='json')
 
-    def test_portal_login_enforces_role_and_laboratory(self):
-        invalid = [
-            {'name': 'Mohamed', 'role': 'LAB'},
-            {'name': self.worker.name, 'role': 'LAB', 'laboratory': 'unknown'},
-            {'name': self.worker.name, 'role': 'DENTIST'},
-            {'name': 'Admin', 'role': 'DENTIST'},
-            {'name': 'Admin', 'role': 'INVALID'},
-            {'name': '', 'role': 'LAB', 'laboratory': self.tenant.schema_name},
-        ]
-        for payload in invalid:
-            with self.subTest(payload=payload):
-                self.assertIn(self.client.post('/platform/login/', {**payload, 'password': self.password}, format='json').status_code, [400, 401])
-        response = self.client.post('/platform/login/', {'name': 'Dentiste 1', 'role': 'DENTIST', 'password': self.password}, format='json')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['account']['id'], self.dentist.pk)
+    def test_login_by_email_or_name_only_the_account_gives_space_and_laboratory(self):
+        self.worker.email = 'Mohamed.Lab@example.com'; self.worker.save()
+        for identifier in ['mohamed.lab@EXAMPLE.com', '  Mohamed  ', 'Labo 1 - Mohamed']:
+            with self.subTest(identifier=identifier):
+                response = self.post_login(identifier)
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual((response.data['account']['id'], response.data['account']['role'], response.data['account']['laboratory_id']),
+                                 (self.worker.pk, 'LAB', self.tenant.schema_name))
+        # A role or laboratory sent by an old page is ignored: it cannot redirect the sign-in.
+        self.assertEqual(self.post_login('Dentiste 1', role='LAB', laboratory='unknown').data['account']['id'], self.dentist.pk)
+        self.worker.is_active = False; self.worker.save()
+        self.assertEqual(self.post_login('mohamed.lab@example.com').status_code, 401)
 
-    def test_portal_login_rejects_ambiguous_short_names(self):
-        PlatformAccount.objects.create(name='Mohamed', login_key='mohamed', role='LAB', laboratory=self.tenant)
-        response = self.client.post('/platform/login/', {
-            'name': 'Mohamed', 'role': 'LAB', 'laboratory': self.tenant.schema_name, 'password': self.password,
-        }, format='json')
-        self.assertEqual(response.status_code, 401)
+    def test_login_failures_all_look_the_same(self):
+        self.worker.email = 'mohamed@example.com'; self.worker.save()
+        answers = [self.post_login('mohamed@example.com', password='wrong-password'), self.post_login('nobody@example.com'),
+                   self.post_login(''), self.post_login('Mohamed', password='wrong-password')]
+        for response in answers:
+            self.assertEqual((response.status_code, response.data['detail']), (401, 'Identification ou mot de passe incorrect.'))
+
+    def test_login_rejects_ambiguous_names_and_inactive_laboratories(self):
+        from .models import Client
+        with schema_context('public'):
+            other = Client(schema_name='otherlogin', name='Labo 2', is_active=True)
+            other.auto_create_schema = False  # only the account's laboratory link is needed
+            other.save()
+        from django.contrib.auth.hashers import make_password
+        PlatformAccount.objects.create(name='Labo 2 - Mohamed', login_key='labo2mohamed', role='LAB', laboratory=other,
+                                       password_hash=make_password(self.password))
+        self.assertEqual(self.post_login('Mohamed').status_code, 401)  # two labs have a « Mohamed »: the full name is needed
+        self.assertEqual(self.post_login('Labo 1 - Mohamed').status_code, 200)
+        with schema_context('public'):
+            Client.objects.filter(pk=self.tenant.pk).update(is_active=False)
+        self.assertEqual(self.post_login('Labo 1 - Mohamed').status_code, 401)
+        with schema_context('public'):
+            Client.objects.filter(pk=self.tenant.pk).update(is_active=True)
+
+    def test_laboratory_list_is_not_public_and_emails_are_unique(self):
+        self.assertEqual(self.client.get('/platform/laboratories/').status_code, 401)
+        self.login('Dentiste 1')
+        self.assertEqual(self.client.get('/platform/laboratories/').status_code, 200)
+        self.dentist.email = 'dentiste1@example.com'; self.dentist.save()
+        self.client.credentials()
+        self.login('Admin')
+        duplicate = self.client.post('/platform/accounts/', {'name': 'Labo test - Nadia', 'email': 'DENTISTE1@example.com',
+                                                             'role': 'LAB', 'laboratory': self.tenant.pk}, format='json')
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn('email', duplicate.data)
 
     def test_admin_permissions_account_assignment_and_deactivation(self):
         self.assertIn(self.client.get('/platform/accounts/').status_code, [401, 403])

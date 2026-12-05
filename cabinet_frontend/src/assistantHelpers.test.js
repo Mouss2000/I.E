@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_MESSAGES, outgoing, replanResult, suggestionsFor } from './assistantHelpers.js';
+import { ASSISTANT_CHARS, MAX_MESSAGES, outgoing, replanResult, suggestionsFor } from './assistantHelpers.js';
 
 test('suggestions follow the post', () => {
   assert.match(suggestionsFor('MANAGER')[0], /retard/);
@@ -17,6 +17,12 @@ test('outgoing keeps the last turns, starts with the user and drops errors', () 
   assert.deepEqual(rows.at(-1), { role: 'user', text: 'Où en est PAT-1 ?' });
   assert.ok(!rows.some(row => row.text === 'Erreur'));
   assert.equal(outgoing([], 'x'.repeat(1500))[0].text.length, 1000);
+});
+
+test('a long earlier answer is shortened, never blocks the next short question', () => {
+  const rows = outgoing([{ role: 'user', text: 'Retards ?' }, { role: 'assistant', text: 'y'.repeat(4000) }], 'chkon li 3ndo certif ?');
+  assert.equal(rows[1].text.length, ASSISTANT_CHARS);
+  assert.equal(rows[2].text, 'chkon li 3ndo certif ?');
 });
 
 test('replan result text', () => {

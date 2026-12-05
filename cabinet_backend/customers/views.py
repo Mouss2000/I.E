@@ -61,6 +61,13 @@ class AccountSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'laboratory': 'Affectez ce compte à un laboratoire.'})
         if role not in {'LAB', 'COURIER'}:
             attrs['laboratory'] = None
+        email = attrs.get('email', getattr(self.instance, 'email', '')) or ''
+        if email:
+            same = PlatformAccount.objects.filter(email__iexact=email)
+            if self.instance:
+                same = same.exclude(pk=self.instance.pk)
+            if same.exists():
+                raise serializers.ValidationError({'email': 'Cet e-mail est déjà utilisé par un autre compte.'})
         attrs['login_key'] = key
         return attrs
 
@@ -78,30 +85,42 @@ class LabSerializer(serializers.Serializer):
 FORGOTTEN_SUBJECT = 'Mot de passe oublié'
 
 
-def find_login_account(name, role, laboratory):
-    """Same matching as sign-in (name aliases per laboratory); None when absent or ambiguous."""
-    key = login_key(name)
-    candidates = PlatformAccount.objects.select_related('laboratory').filter(is_active=True)
-    if role:
-        candidates = candidates.filter(role=role)
-    if role in {'LAB', 'COURIER'}:
-        if not laboratory:
+def _usable(account):
+    if account.role in {'LAB', 'COURIER'}:
+        lab = account.laboratory
+        return bool(lab and lab.is_active and lab.schema_name != 'public')
+    return True
+
+
+def _aliases(account):
+    """Names a laboratory account may type: full name, the part after « Lab - », or the name without the lab prefix."""
+    aliases = {account.login_key, login_key(account.name)}
+    parts = re.split(r'\s+[-–—]\s+', account.name, maxsplit=1)
+    if len(parts) == 2:
+        aliases.add(login_key(parts[1]))
+    for prefix in [account.laboratory.name, account.laboratory.schema_name]:
+        prefix_key = login_key(prefix)
+        if prefix_key and login_key(account.name).startswith(prefix_key):
+            aliases.add(login_key(account.name)[len(prefix_key):])
+    return aliases - {''}
+
+
+def find_login_account(identifier):
+    """Sign-in by e-mail or login name only: the account itself gives the space and the laboratory,
+    so the signed-out page never lists laboratories or roles. None when absent or ambiguous."""
+    identifier = str(identifier or '').strip()[:254]
+    active = PlatformAccount.objects.select_related('laboratory').filter(is_active=True)
+    if '@' in identifier:
+        matches = list(active.filter(email__iexact=identifier)[:2])
+    else:
+        key = login_key(identifier)
+        if not key:
             return None
-        candidates = candidates.filter(laboratory__schema_name=laboratory, laboratory__is_active=True).exclude(laboratory__schema_name='public')
-        matches = []
-        for candidate in candidates:
-            aliases = {candidate.login_key, login_key(candidate.name)}
-            parts = re.split(r'\s+[-–—]\s+', candidate.name, maxsplit=1)
-            if len(parts) == 2:
-                aliases.add(login_key(parts[1]))
-            for prefix in [candidate.laboratory.name, candidate.laboratory.schema_name]:
-                prefix_key = login_key(prefix)
-                if prefix_key and login_key(candidate.name).startswith(prefix_key):
-                    aliases.add(login_key(candidate.name)[len(prefix_key):])
-            if key and key in aliases:
-                matches.append(candidate)
-        return matches[0] if len(matches) == 1 else None
-    return candidates.filter(login_key=key).first() if key else None
+        matches = list(active.filter(login_key=key)[:1]) or [
+            account for account in active.filter(role__in=['LAB', 'COURIER'], laboratory__isnull=False)
+            if key in _aliases(account)]
+    matches = [account for account in matches if _usable(account)]
+    return matches[0] if len(matches) == 1 else None
 
 
 @api_view(['POST'])
@@ -109,15 +128,9 @@ def find_login_account(name, role, laboratory):
 @permission_classes([AllowAny])
 @public_schema
 def demo_login(request):
-    name = str(request.data.get('name', '')).strip()[:150]
-    key = login_key(name)
-    role = request.data.get('role')
-    check_login_rate(request, key)
-    if role is not None and role not in {'ADMIN', 'DENTIST', 'LAB', 'COURIER'}:
-        return Response({'detail': 'Sélectionnez un espace valide.'}, status=400)
-    if role in {'LAB', 'COURIER'} and not str(request.data.get('laboratory', '')):
-        return Response({'detail': 'Sélectionnez votre laboratoire.'}, status=400)
-    account = find_login_account(name, role, str(request.data.get('laboratory', '')))
+    name = str(request.data.get('name', '')).strip()[:254]
+    check_login_rate(request, login_key(name))
+    account = find_login_account(name)
     password = request.data.get('password', '')
     password = password if isinstance(password, str) and len(password) <= 256 else ''
     valid = check_password(password, account.password_hash if account and account.password_hash else make_password(None))
@@ -152,6 +165,7 @@ def laboratories(request):
             Domain.objects.create(domain=f'{lab.schema_name}.{settings.TENANT_DOMAIN_SUFFIX}', tenant=lab, is_primary=True)
             AccessLog.objects.create(account=actor, name=actor.name, event='LAB_CREATED', details=f'{lab.schema_name} : {lab.name}')
         return Response({'id': lab.pk, 'identifier': lab.schema_name, 'name': lab.name}, status=201)
+    current_account(request)  # signed-in only: the list of laboratories is not public
     return Response([{'id': lab.pk, 'identifier': lab.schema_name, 'name': lab.name} for lab in Client.objects.filter(is_active=True).exclude(schema_name='public').order_by('name')])
 
 
@@ -205,13 +219,10 @@ def accounts(request, account_id=None):
 @public_schema
 def password_help(request):
     """Signed-out "forgotten password": a request for the administrator. Same answer whether or not the account exists."""
-    name = str(request.data.get('name', '')).strip()[:150]
-    role = request.data.get('role')
+    name = str(request.data.get('name', '')).strip()[:254]
     check_login_rate(request, 'help:' + login_key(name))
     answer = Response({'detail': 'Demande transmise. Si ce compte existe, l’administrateur vous communiquera un mot de passe temporaire.'})
-    if role not in {'ADMIN', 'DENTIST', 'LAB', 'COURIER'}:
-        return answer
-    account = find_login_account(name, role, str(request.data.get('laboratory', '')))
+    account = find_login_account(name)
     if account and not SupportTicket.objects.filter(account=account, subject=FORGOTTEN_SUBJECT).exclude(status='RESOLVED').exists():
         lab = f' ({account.laboratory.name})' if account.laboratory_id else ''
         SupportTicket.objects.create(account=account, subject=FORGOTTEN_SUBJECT,

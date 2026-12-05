@@ -166,9 +166,11 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 EXTERNAL_DELIVERY_ENABLED = os.environ.get('EXTERNAL_DELIVERY_ENABLED', '0') == '1'
 CABINET_SIMULATION = os.environ.get('CABINET_SIMULATION', '0') == '1'
 # AI helper (Assistant IA): off until a Gemini key is set in the environment (never in the code).
-GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '').strip()
-GEMINI_MODEL = os.environ.get('GEMINI_MODEL', 'gemini-3.5-flash-lite').strip() or 'gemini-3.5-flash-lite'
-GEMINI_TIMEOUT = int(os.environ.get('GEMINI_TIMEOUT', '25'))
+# AI helper: any OpenAI-compatible chat API (default Groq free tier). Switch provider with these three values.
+LLM_API_KEY = os.environ.get('LLM_API_KEY', '').strip()
+LLM_BASE_URL = os.environ.get('LLM_BASE_URL', '').strip() or 'https://api.groq.com/openai/v1'
+LLM_MODEL = os.environ.get('LLM_MODEL', '').strip() or 'openai/gpt-oss-120b'
+LLM_TIMEOUT = int(os.environ.get('LLM_TIMEOUT', '25'))
 # Each laboratory is reached at <identifier>.<suffix>; 'localhost' locally, a real domain once hosted.
 TENANT_DOMAIN_SUFFIX = os.environ.get('TENANT_DOMAIN_SUFFIX', 'localhost').strip().strip('.').lower() or 'localhost'
 if CABINET_SIMULATION:
